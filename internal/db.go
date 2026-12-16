@@ -28,16 +28,23 @@ import (
 //}
 
 func NewDB(dsn string) *sqlx.DB {
-	if os.Getenv("ENV") != "prod" {
-		return sqlx.MustConnect("mysql", dsn)
-	} else {
+	isProd := os.Getenv("ENV") == "prod"
+	if isProd {
 		mysql.RegisterTLSConfig("register-tidb-tls", &tls.Config{
 			MinVersion: tls.VersionTLS12,
 			ServerName: os.Getenv("DB_HOST"),
 		})
-		dsn = dsn + "&tls=register-tidb-tls"
-		return sqlx.MustConnect("mysql", dsn)
 	}
+	config, err := mysql.ParseDSN(dsn)
+	if err != nil {
+		panic(err)
+	}
+	if isProd {
+		config.TLSConfig = "register-tidb-tls"
+	}
+	// TiDBの全文検索ではプレースホルダが定数扱いされないため、クライアント側で補間する
+	config.InterpolateParams = true
+	return sqlx.MustConnect("mysql", config.FormatDSN())
 }
 
 type Category struct {
@@ -76,6 +83,11 @@ type Video struct {
 	UpdatedAt          time.Time `db:"updated_at"`
 }
 
+type VideoSearchResult struct {
+	Video
+	Score float64 `db:"score"`
+}
+
 type Vtuber struct {
 	ID                string    `db:"id"`
 	Name              string    `db:"name"`
@@ -91,12 +103,23 @@ type Tables struct {
 }
 
 const (
-	InsertKeywordsQuery = "INSERT INTO keywords (role_id, name, category_id, channel_id, inclusion_list) VALUES (:role_id, :name, :category_id, :channel_id, :inclusion_list)"
-	InsertVideosQuery   = "INSERT INTO videos (id, title, duration, content, scheduled_start_time) VALUES (:id, :title, :duration, :content, :scheduled_start_time)"
-	UpsertVideosQuery   = "INSERT INTO videos (id, title, duration, content, scheduled_start_time) VALUES (:id, :title, :duration, :content, :scheduled_start_time) ON DUPLICATE KEY UPDATE title = :title, duration = :duration, content = :content, scheduled_start_time = :scheduled_start_time"
-	UpdateVtubersQuery  = "UPDATE vtubers SET item_count = :item_count, playlist_latest_url = :playlist_latest_url WHERE id = :id"
-	UpdateVideosQuery   = "UPDATE videos SET title = :title, Duration = :duration, Content = :content, scheduled_start_time = :scheduled_start_time WHERE id = :id"
+	InsertKeywordsQuery      = "INSERT INTO keywords (role_id, name, category_id, channel_id, inclusion_list) VALUES (:role_id, :name, :category_id, :channel_id, :inclusion_list)"
+	InsertVideosQuery        = "INSERT INTO videos (id, title, duration, content, scheduled_start_time) VALUES (:id, :title, :duration, :content, :scheduled_start_time)"
+	UpsertVideosQuery        = "INSERT INTO videos (id, title, duration, content, scheduled_start_time) VALUES (:id, :title, :duration, :content, :scheduled_start_time) ON DUPLICATE KEY UPDATE title = :title, duration = :duration, content = :content, scheduled_start_time = :scheduled_start_time"
+	UpdateVtubersQuery       = "UPDATE vtubers SET item_count = :item_count, playlist_latest_url = :playlist_latest_url WHERE id = :id"
+	UpdateVideosQuery        = "UPDATE videos SET title = :title, Duration = :duration, Content = :content, scheduled_start_time = :scheduled_start_time WHERE id = :id"
+	SearchVideosByTitleQuery = `SELECT /*+ USE_INDEX(videos, idx_videos_title_fulltext) */ id, title, duration, content, scheduled_start_time, created_at, updated_at, FTS_MATCH_WORD(?, title) AS score
+FROM videos
+WHERE FTS_MATCH_WORD(?, title)
+ORDER BY score DESC
+LIMIT ?`
 )
+
+func SearchVideosByTitle(db *sqlx.DB, query string, limit int) ([]VideoSearchResult, error) {
+	var videos []VideoSearchResult
+	err := db.Select(&videos, SearchVideosByTitleQuery, query, query, limit)
+	return videos, err
+}
 
 // テストで使用
 const (
