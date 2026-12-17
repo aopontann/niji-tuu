@@ -11,7 +11,7 @@
 
 ### 使用技術
 - [Go](https://go.dev/)
-- [MySQL](https://www.mysql.com/jp/)
+- [TiDB](https://www.pingcap.com/tidb/)
 - [sqlx](https://github.com/jmoiron/sqlx)
 - [Google Cloud](https://cloud.google.com/?hl=ja)
 
@@ -55,6 +55,9 @@
 
 - testdata
   - それぞれの機能のテストで使用するデータ
+
+### DBスキーマ
+`schema.sql` は現在の完全な定義です。既存DBへの変更は `migrations/` のSQLを対象DBへ適用してください。
 
 ### インフラ
 ![にじ通_インフラ](https://github.com/user-attachments/assets/2fa8bb44-40f5-4b9f-a83c-011a51e238f7)
