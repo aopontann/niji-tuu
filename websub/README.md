@@ -7,7 +7,8 @@ YouTube の WebSub（PubSubHubbub）通知を受信し、配信中・配信予�
 - `channels.csv` に記載したチャンネルを購読し、WebSub 通知をリアルタイム受信
 - YouTube Data API v3 で動画詳細を取得し、`live` / `upcoming` / `ended` / `video` / `short` に分類
 - 保持期間ルール（配信中は常時、配信予定は `-24h` 〜 `+30d`、配信終了・動画・ショートは直近24時間）を自動適用
-- 本番では Google Cloud Storage の `GenerationMatch` 楽観ロック＋リトライで同時書き込み競合を防止、ローカル開発では一時ファイル経由の原子リネームで安全に更新
+- 本番では WebSub 受信・定期更新・初期取り込みを Cloud Tasks に enqueue し、ワーカー側で RSS 更新を直列実行
+- GCS の `GenerationMatch` 楽観ロック＋リトライで同時書き込み競合を防止、ローカル開発では一時ファイル経由の原子リネームで安全に更新
 - 15分ごとの `/refresh` 呼び出しで配信ステータス遷移（`upcoming` → `live` → `ended`）や非公開・削除を反映
 
 ## チャンネル設定 (`channels.csv`)
@@ -36,6 +37,13 @@ UCxxxxxxxxxxxxxxxxxxxxxx,チャンネル名
 | `WEBSUB_SECRET` | 推奨 | - | `X-Hub-Signature` (HMAC-SHA1/SHA256) の検証シークレット |
 | `WEBSUB_HUB_URL` | - | `https://pubsubhubbub.appspot.com/subscribe` | WebSub ハブの URL |
 | `WEBSUB_LEASE_SECONDS` | - | `864000` | WebSub 購読のリース秒数（デフォルト10日） |
+| `TASKS_MODE` | - | `inline` | RSS 更新タスクの実行方式 (`cloud_tasks` または `inline`)。`inline` はローカル開発向け |
+| `TASKS_PROJECT_ID` | `cloud_tasks` 時必須 | - | Cloud Tasks queue の GCP プロジェクト ID |
+| `TASKS_LOCATION` | `cloud_tasks` 時必須 | - | Cloud Tasks queue のリージョン |
+| `TASKS_QUEUE` | `cloud_tasks` 時必須 | - | Cloud Tasks queue 名 |
+| `TASKS_WORKER_URL` | `cloud_tasks` 時必須 | - | `/tasks/update` の完全 URL |
+| `TASKS_OIDC_AUDIENCE` | `cloud_tasks` 時必須 | - | Cloud Tasks OIDC token の audience（通常は Cloud Run サービスのベース URL） |
+| `TASKS_SERVICE_ACCOUNT` | `cloud_tasks` 時必須 | - | `/tasks/update` を呼び出す Cloud Tasks 用サービスアカウントのメールアドレス |
 | `FEED_TITLE` | - | `YouTube WebSub Feed` | RSS `<title>` |
 | `FEED_LINK` | - | `https://www.youtube.com/` | RSS `<link>` |
 | `FEED_DESCRIPTION` | - | `YouTube live streams, videos, and shorts managed via WebSub` | RSS `<description>` |
@@ -47,10 +55,11 @@ UCxxxxxxxxxxxxxxxxxxxxxx,チャンネル名
 | `GET /healthz` | なし | ヘルスチェック (`200 ok`) |
 | `GET /rss.xml` | なし | 現在の RSS 2.0 XML を返却 (`application/rss+xml; charset=utf-8`) |
 | `GET /websub` | なし | WebSub 購読検証チャレンジ応答 (`channels.csv` に存在するチャンネルのみ許可) |
-| `POST /websub` | `X-Hub-Signature` (`WEBSUB_SECRET` 設定時) | YouTube WebSub Atom 通知の受信と RSS 更新 |
-| `POST /refresh` | `Authorization: Bearer <ADMIN_TOKEN>` または `X-Admin-Token` | 管理中の全動画ステータスを YouTube Data API v3 で再取得・更新 |
-| `POST /subscribe` | 同上 | `channels.csv` の全チャンネルを WebSub ハブに購読申請 (`?backfill=true` で初期取り込みも同時実行) |
-| `POST /backfill` | 同上 | 各チャンネルの最新動画（最大15件）を取得して RSS に取り込み |
+| `POST /websub` | `X-Hub-Signature` (`WEBSUB_SECRET` 設定時) | YouTube WebSub Atom 通知を受信し、RSS 更新タスクを enqueue (`202 Accepted`) |
+| `POST /refresh` | `Authorization: Bearer <ADMIN_TOKEN>` または `X-Admin-Token` | 管理中の全動画ステータス再取得タスクを enqueue (`202 Accepted`) |
+| `POST /subscribe` | 同上 | `channels.csv` の全チャンネルを WebSub ハブに購読申請。`?backfill=true` なら初期取り込みタスクも enqueue |
+| `POST /backfill` | 同上 | 各チャンネルの最新動画取得タスクを enqueue (`202 Accepted`) |
+| `POST /tasks/update` | Cloud Tasks OIDC token | enqueue された RSS 更新タスクを実行する内部ワーカー |
 
 ## ローカル開発
 
@@ -62,6 +71,8 @@ export STORAGE_MODE="file"
 export RSS_FILE_PATH="./rss.xml"
 go run .
 ```
+
+デフォルトの `TASKS_MODE=inline` では、ローカル開発用に enqueue せず同じプロセス内で処理します。
 
 別ターミナルから動作確認:
 
@@ -81,7 +92,7 @@ go test -race -v ./...
 
 ## 本番デプロイ（Terraform + GitHub Actions）
 
-本番環境の GCP リソース（Artifact Registry、GCS バケット、Secret Manager、Cloud Run、Cloud Scheduler）は [`terraform/`](../terraform/README.md) でコード管理し、GitHub Actions の手動ワークフロー（`workflow_dispatch`）からデプロイします。
+本番環境の GCP リソース（Artifact Registry、GCS バケット、Secret Manager、Cloud Run、Cloud Tasks、Cloud Scheduler）は [`terraform/`](../terraform/README.md) でコード管理し、GitHub Actions の手動ワークフロー（`workflow_dispatch`）からデプロイします。
 
 1. **初回ブートストラップとインフラ構築**: [`terraform/README.md`](../terraform/README.md) の手順に従い、WIF 設定・GitHub Variables/Secrets 登録・**Terraform** ワークフロー（`plan` → `apply`）・Secret Manager への実値登録を行います。
 2. **アプリのビルド・デプロイ**: `websub/channels.csv` やコードを更新してプッシュした後、GitHub Actions の **Deploy WebSub**（[`.github/workflows/deploy-websub.yml`](../.github/workflows/deploy-websub.yml)）を手動実行します。`ko` でイメージがビルド・Artifact Registry へ push され、Cloud Run のコンテナイメージのみが更新されます。
