@@ -198,9 +198,10 @@ func (s *Server) handleWebSubNotify(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) processNotification(ctx context.Context, upsertIDs, deletedVideoIDs []string) error {
-	fetchedByID := make(map[string]RawVideo, len(upsertIDs))
-	if len(upsertIDs) > 0 {
-		raws, err := s.yt.FetchVideos(ctx, upsertIDs)
+	affectedIDs := dedupeNonEmpty(append(append([]string{}, upsertIDs...), deletedVideoIDs...))
+	fetchedByID := make(map[string]RawVideo, len(affectedIDs))
+	if len(affectedIDs) > 0 {
+		raws, err := s.yt.FetchVideos(ctx, affectedIDs)
 		if err != nil {
 			return fmt.Errorf("fetch notified videos: %w", err)
 		}
@@ -211,16 +212,13 @@ func (s *Server) processNotification(ctx context.Context, upsertIDs, deletedVide
 
 	now := s.now()
 	err := s.store.Update(ctx, func(current []Video) ([]Video, bool, error) {
-		byID := make(map[string]Video, len(current)+len(upsertIDs))
+		byID := make(map[string]Video, len(current)+len(affectedIDs))
 		for _, v := range current {
 			byID[v.ID] = v
 		}
 
-		for _, delID := range deletedVideoIDs {
-			delete(byID, delID)
-		}
-
-		for _, vid := range upsertIDs {
+		// Cloud Tasks may deliver delete and update tasks out of order, so sync every affected ID from current YouTube state.
+		for _, vid := range affectedIDs {
 			raw, found := fetchedByID[vid]
 			if !found {
 				delete(byID, vid)

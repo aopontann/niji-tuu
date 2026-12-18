@@ -218,6 +218,57 @@ func TestWebSubNotifySignatureAndConcurrentWrites(t *testing.T) {
 	}
 }
 
+func TestProcessNotificationDeleteUsesCurrentVideoState(t *testing.T) {
+	now := time.Date(2026, 5, 10, 12, 0, 0, 0, JST)
+	srv, yt, store, _ := newTestEnv(t, now)
+
+	err := store.Update(context.Background(), func(_ []Video) ([]Video, bool, error) {
+		return []Video{{
+			ID:          "v-gone",
+			ChannelID:   "UCchan1",
+			ChannelName: "Channel One",
+			Title:       "Deleted Video",
+			Status:      StatusVideo,
+			PublishedAt: now.Add(-time.Hour),
+			URL:         "https://www.youtube.com/watch?v=v-gone",
+		}}, true, nil
+	})
+	if err != nil {
+		t.Fatalf("seed store failed: %v", err)
+	}
+	yt.videos["v-republished"] = RawVideo{
+		ID:            "v-republished",
+		ChannelID:     "UCchan1",
+		Title:         "Republished Video",
+		PrivacyStatus: "public",
+		Duration:      "PT10M",
+		PublishedAt:   now.Add(-time.Minute),
+	}
+
+	if err := srv.processNotification(context.Background(), nil, []string{"v-republished", "v-gone"}); err != nil {
+		t.Fatalf("processNotification failed: %v", err)
+	}
+
+	data, err := store.Read(context.Background())
+	if err != nil {
+		t.Fatalf("Read failed: %v", err)
+	}
+	videos, err := UnmarshalRSS(data)
+	if err != nil {
+		t.Fatalf("UnmarshalRSS failed: %v", err)
+	}
+	byID := make(map[string]Video, len(videos))
+	for _, video := range videos {
+		byID[video.ID] = video
+	}
+	if _, ok := byID["v-republished"]; !ok {
+		t.Fatal("republished public video should be kept")
+	}
+	if _, ok := byID["v-gone"]; ok {
+		t.Fatal("missing video should be deleted")
+	}
+}
+
 func TestRefreshTransitionsAndPreservesConcurrentAddition(t *testing.T) {
 	now := time.Date(2026, 5, 10, 12, 0, 0, 0, JST)
 	srv, yt, store, _ := newTestEnv(t, now)
