@@ -481,6 +481,7 @@ func (s *Server) handleSubscribe(w http.ResponseWriter, r *http.Request) {
 		s.cfg.WebSubSecret,
 		s.cfg.WebSubLeaseSeconds,
 		s.channels,
+		SubscribeOptions{},
 	)
 
 	resp := subscribeResponse{Subscribe: subReport}
