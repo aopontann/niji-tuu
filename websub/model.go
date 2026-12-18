@@ -1,6 +1,9 @@
 package main
 
-import "time"
+import (
+	"reflect"
+	"time"
+)
 
 type BroadcastStatus string
 
@@ -25,6 +28,7 @@ type Video struct {
 	URL                string          `json:"url"`
 	PublishedAt        time.Time       `json:"published_at"`
 	BroadcastStatus    BroadcastStatus `json:"broadcast_status"`
+	APIConfirmed       bool            `json:"api_confirmed"`
 	ScheduledStartTime *time.Time      `json:"scheduled_start_time"`
 	ActualStartTime    *time.Time      `json:"actual_start_time"`
 	ActualEndTime      *time.Time      `json:"actual_end_time"`
@@ -32,7 +36,7 @@ type Video struct {
 	ThumbnailURL       string          `json:"thumbnail_url"`
 	FirstSeenAt        time.Time       `json:"first_seen_at"`
 	LastSeenAt         time.Time       `json:"last_seen_at"`
-	LastRefreshedAt    time.Time       `json:"last_refreshed_at"`
+	LastRefreshedAt    time.Time       `json:"last_refreshed_at,omitzero"`
 }
 
 type State struct {
@@ -50,22 +54,35 @@ func emptyState() State {
 
 func upsertVideo(state *State, video Video, now time.Time) {
 	existing, ok := state.Videos[video.VideoID]
+	if ok && existing.APIConfirmed && !video.APIConfirmed {
+		existing.LastSeenAt = now
+		state.Videos[video.VideoID] = existing
+		return
+	}
 	if ok {
 		video.FirstSeenAt = existing.FirstSeenAt
+		video.LastRefreshedAt = existing.LastRefreshedAt
 	}
 	if video.FirstSeenAt.IsZero() {
 		video.FirstSeenAt = now
 	}
 	video.LastSeenAt = now
-	video.LastRefreshedAt = now
+	if video.APIConfirmed {
+		video.LastRefreshedAt = now
+	}
 	state.Videos[video.VideoID] = video
 }
 
-func applyRefreshedVideos(state *State, videos []Video, requestedIDs map[string]bool, enabledChannels map[string]bool, now time.Time) {
+func applyRefreshedVideos(state *State, baseline State, videos []Video, requestedIDs map[string]bool, enabledChannels map[string]bool, now time.Time) {
 	returnedIDs := make(map[string]bool, len(videos))
 	for _, video := range videos {
 		returnedIDs[video.VideoID] = true
-		upsertVideo(state, video, now)
+		before, existedBefore := baseline.Videos[video.VideoID]
+		current, existsNow := state.Videos[video.VideoID]
+		changedConcurrently := existedBefore != existsNow || (existedBefore && !reflect.DeepEqual(before, current))
+		if !changedConcurrently {
+			upsertVideo(state, video, now)
+		}
 	}
 
 	for id, existing := range state.Videos {
@@ -74,8 +91,14 @@ func applyRefreshedVideos(state *State, videos []Video, requestedIDs map[string]
 			continue
 		}
 		if requestedIDs[id] && !returnedIDs[id] {
-			delete(state.Videos, id)
-			continue
+			before, existedBefore := baseline.Videos[id]
+			unchanged := existedBefore && reflect.DeepEqual(before, existing)
+			if unchanged {
+				if existing.APIConfirmed || now.Sub(existing.FirstSeenAt) > retentionWindow {
+					delete(state.Videos, id)
+				}
+				continue
+			}
 		}
 		if expiredVideo(existing, now) {
 			delete(state.Videos, id)

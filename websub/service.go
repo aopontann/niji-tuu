@@ -209,7 +209,7 @@ func (s *Service) HandleRefresh(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Service) Refresh(ctx context.Context) error {
-	state, err := s.store.Read(ctx)
+	stateBeforeRefresh, err := s.store.Read(ctx)
 	if err != nil {
 		return err
 	}
@@ -220,7 +220,7 @@ func (s *Service) Refresh(ctx context.Context) error {
 	enabled := channelEnabledByID(channels)
 
 	var ids []string
-	for id, video := range state.Videos {
+	for id, video := range stateBeforeRefresh.Videos {
 		if enabled[video.ChannelID] {
 			ids = append(ids, id)
 		}
@@ -241,7 +241,7 @@ func (s *Service) Refresh(ctx context.Context) error {
 
 	now := s.now().UTC()
 	return s.store.Update(ctx, func(state *State) error {
-		applyRefreshedVideos(state, videos, requestedIDs, enabled, now)
+		applyRefreshedVideos(state, stateBeforeRefresh, videos, requestedIDs, enabled, now)
 		return nil
 	})
 }

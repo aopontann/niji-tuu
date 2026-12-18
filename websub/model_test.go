@@ -31,7 +31,8 @@ func TestApplyRefreshedVideosRetentionRules(t *testing.T) {
 	endedOld.ActualEndTime = &oldEndedAt
 	state.Videos["ended-old"] = endedOld
 
-	applyRefreshedVideos(&state, nil, nil, map[string]bool{channelID: true}, now)
+	baseline := copyState(state)
+	applyRefreshedVideos(&state, baseline, nil, nil, map[string]bool{channelID: true}, now)
 
 	for _, id := range []string{"upcoming", "live", "ended-recent", "video-recent", "unrequested"} {
 		if _, ok := state.Videos[id]; !ok {
@@ -55,7 +56,8 @@ func TestApplyRefreshedVideosPreservesFirstSeen(t *testing.T) {
 	state.Videos[existing.VideoID] = existing
 
 	refreshed := baseVideo("video", channelID, BroadcastStatusVideo, now.Add(-time.Hour))
-	applyRefreshedVideos(&state, []Video{refreshed}, map[string]bool{"video": true}, map[string]bool{channelID: true}, now)
+	baseline := copyState(state)
+	applyRefreshedVideos(&state, baseline, []Video{refreshed}, map[string]bool{"video": true}, map[string]bool{channelID: true}, now)
 
 	got := state.Videos["video"]
 	if !got.FirstSeenAt.Equal(firstSeen) {
@@ -73,6 +75,7 @@ func baseVideo(id, channelID string, status BroadcastStatus, publishedAt time.Ti
 		Title:           id,
 		PublishedAt:     publishedAt,
 		BroadcastStatus: status,
+		APIConfirmed:    true,
 	}
 }
 

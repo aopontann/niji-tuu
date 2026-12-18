@@ -84,6 +84,75 @@ func TestWebSubNotificationStoresPlaceholderWhenVideoAPIHasNoItemYet(t *testing.
 	if got.Title != "pending title" || got.ChannelTitle != "channel name" || got.BroadcastStatus != BroadcastStatusVideo {
 		t.Fatalf("stored video = %+v", got)
 	}
+	if got.APIConfirmed {
+		t.Fatal("placeholder must not be marked as API-confirmed")
+	}
+
+	if err := service.Refresh(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	state, err = store.Read(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := state.Videos["pending-video"]; !ok {
+		t.Fatal("pending-video was removed before the YouTube API could confirm it")
+	}
+}
+
+func TestRefreshDoesNotDeleteConcurrentlyUpdatedVideo(t *testing.T) {
+	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	channelID := testChannelID()
+	memoryStore := NewMemoryStore(func() time.Time { return now })
+	video := baseVideo("video-1", channelID, BroadcastStatusVideo, now.Add(-time.Hour))
+	video.FirstSeenAt = now.Add(-2 * time.Hour)
+	video.LastRefreshedAt = now.Add(-2 * time.Hour)
+	if err := memoryStore.Update(context.Background(), func(state *State) error {
+		state.Videos[video.VideoID] = video
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	store := &updateHookStore{MemoryStore: memoryStore}
+	service := testService(store, fakeFetcher{}, writeChannelsCSV(t, channelID, true), now)
+	store.beforeUpdate = func() {
+		updated := video
+		updated.Title = "newer title"
+		if err := memoryStore.Update(context.Background(), func(state *State) error {
+			upsertVideo(state, updated, now.Add(time.Second))
+			return nil
+		}); err != nil {
+			t.Error(err)
+		}
+	}
+
+	if err := service.Refresh(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	state, err := memoryStore.Read(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, ok := state.Videos[video.VideoID]
+	if !ok {
+		t.Fatal("concurrently updated video was removed")
+	}
+	if got.Title != "newer title" {
+		t.Fatalf("title = %q, want newer title", got.Title)
+	}
+}
+
+type updateHookStore struct {
+	*MemoryStore
+	beforeUpdate func()
+}
+
+func (s *updateHookStore) Update(ctx context.Context, mutate func(*State) error) error {
+	if s.beforeUpdate != nil {
+		s.beforeUpdate()
+	}
+	return s.MemoryStore.Update(ctx, mutate)
 }
 
 func TestWebSubDeletedEntryRemovesVideo(t *testing.T) {

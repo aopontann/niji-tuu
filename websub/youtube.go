@@ -96,6 +96,7 @@ func videoFromAPI(item *youtube.Video) (Video, error) {
 		URL:                "https://www.youtube.com/watch?v=" + item.Id,
 		PublishedAt:        publishedAt,
 		BroadcastStatus:    broadcastStatus(item, actualStartTime, actualEndTime),
+		APIConfirmed:       true,
 		ScheduledStartTime: scheduledStartTime,
 		ActualStartTime:    actualStartTime,
 		ActualEndTime:      actualEndTime,
