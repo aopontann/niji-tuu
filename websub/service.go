@@ -552,7 +552,9 @@ func videoEqual(a, b Video) bool {
 		timePtrEqual(a.ActualEndTime, b.ActualEndTime) &&
 		a.Duration == b.Duration &&
 		a.ThumbnailURL == b.ThumbnailURL &&
-		a.URL == b.URL
+		a.URL == b.URL &&
+		uint64PtrEqual(a.ViewCount, b.ViewCount) &&
+		uint64PtrEqual(a.ConcurrentViewers, b.ConcurrentViewers)
 }
 
 func timePtrEqual(a, b *time.Time) bool {
@@ -563,4 +565,14 @@ func timePtrEqual(a, b *time.Time) bool {
 		return false
 	}
 	return a.Equal(*b)
+}
+
+func uint64PtrEqual(a, b *uint64) bool {
+	if a == nil && b == nil {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	return *a == *b
 }

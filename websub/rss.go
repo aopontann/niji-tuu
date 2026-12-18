@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/xml"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -42,22 +43,24 @@ type rssGUIDOut struct {
 }
 
 type rssItemOut struct {
-	Title              string     `xml:"title"`
-	Link               string     `xml:"link"`
-	GUID               rssGUIDOut `xml:"guid"`
-	PubDate            string     `xml:"pubDate"`
-	Description        string     `xml:"description"`
-	YTVideoID          string     `xml:"yt:videoId"`
-	YTChannelID        string     `xml:"yt:channelId"`
-	NTChannelName      string     `xml:"nt:channelName"`
-	NTStatus           string     `xml:"nt:status"`
-	NTPublishedAt      string     `xml:"nt:publishedAt"`
-	NTScheduledStart   string     `xml:"nt:scheduledStartTime,omitempty"`
-	NTActualStart      string     `xml:"nt:actualStartTime,omitempty"`
-	NTActualEnd        string     `xml:"nt:actualEndTime,omitempty"`
-	NTDuration         string     `xml:"nt:duration,omitempty"`
-	NTThumbnail        string     `xml:"nt:thumbnail,omitempty"`
-	NTSummary          string     `xml:"nt:summary,omitempty"`
+	Title               string     `xml:"title"`
+	Link                string     `xml:"link"`
+	GUID                rssGUIDOut `xml:"guid"`
+	PubDate             string     `xml:"pubDate"`
+	Description         string     `xml:"description"`
+	YTVideoID           string     `xml:"yt:videoId"`
+	YTChannelID         string     `xml:"yt:channelId"`
+	NTChannelName       string     `xml:"nt:channelName"`
+	NTStatus            string     `xml:"nt:status"`
+	NTPublishedAt       string     `xml:"nt:publishedAt"`
+	NTScheduledStart    string     `xml:"nt:scheduledStartTime,omitempty"`
+	NTActualStart       string     `xml:"nt:actualStartTime,omitempty"`
+	NTActualEnd         string     `xml:"nt:actualEndTime,omitempty"`
+	NTDuration          string     `xml:"nt:duration,omitempty"`
+	NTViewCount         string     `xml:"nt:viewCount,omitempty"`
+	NTConcurrentViewers string     `xml:"nt:concurrentViewers,omitempty"`
+	NTThumbnail         string     `xml:"nt:thumbnail,omitempty"`
+	NTSummary           string     `xml:"nt:summary,omitempty"`
 }
 
 type rssDocumentIn struct {
@@ -70,19 +73,21 @@ type rssChannelIn struct {
 }
 
 type rssItemIn struct {
-	Title            string `xml:"title"`
-	Link             string `xml:"link"`
-	YTVideoID        string `xml:"http://www.youtube.com/xml/schemas/2015 videoId"`
-	YTChannelID      string `xml:"http://www.youtube.com/xml/schemas/2015 channelId"`
-	NTChannelName    string `xml:"https://github.com/aopontann/niji-tuu/ns/websub/1.0 channelName"`
-	NTStatus         string `xml:"https://github.com/aopontann/niji-tuu/ns/websub/1.0 status"`
-	NTPublishedAt    string `xml:"https://github.com/aopontann/niji-tuu/ns/websub/1.0 publishedAt"`
-	NTScheduledStart string `xml:"https://github.com/aopontann/niji-tuu/ns/websub/1.0 scheduledStartTime"`
-	NTActualStart    string `xml:"https://github.com/aopontann/niji-tuu/ns/websub/1.0 actualStartTime"`
-	NTActualEnd      string `xml:"https://github.com/aopontann/niji-tuu/ns/websub/1.0 actualEndTime"`
-	NTDuration       string `xml:"https://github.com/aopontann/niji-tuu/ns/websub/1.0 duration"`
-	NTThumbnail      string `xml:"https://github.com/aopontann/niji-tuu/ns/websub/1.0 thumbnail"`
-	NTSummary        string `xml:"https://github.com/aopontann/niji-tuu/ns/websub/1.0 summary"`
+	Title               string `xml:"title"`
+	Link                string `xml:"link"`
+	YTVideoID           string `xml:"http://www.youtube.com/xml/schemas/2015 videoId"`
+	YTChannelID         string `xml:"http://www.youtube.com/xml/schemas/2015 channelId"`
+	NTChannelName       string `xml:"https://github.com/aopontann/niji-tuu/ns/websub/1.0 channelName"`
+	NTStatus            string `xml:"https://github.com/aopontann/niji-tuu/ns/websub/1.0 status"`
+	NTPublishedAt       string `xml:"https://github.com/aopontann/niji-tuu/ns/websub/1.0 publishedAt"`
+	NTScheduledStart    string `xml:"https://github.com/aopontann/niji-tuu/ns/websub/1.0 scheduledStartTime"`
+	NTActualStart       string `xml:"https://github.com/aopontann/niji-tuu/ns/websub/1.0 actualStartTime"`
+	NTActualEnd         string `xml:"https://github.com/aopontann/niji-tuu/ns/websub/1.0 actualEndTime"`
+	NTDuration          string `xml:"https://github.com/aopontann/niji-tuu/ns/websub/1.0 duration"`
+	NTViewCount         string `xml:"https://github.com/aopontann/niji-tuu/ns/websub/1.0 viewCount"`
+	NTConcurrentViewers string `xml:"https://github.com/aopontann/niji-tuu/ns/websub/1.0 concurrentViewers"`
+	NTThumbnail         string `xml:"https://github.com/aopontann/niji-tuu/ns/websub/1.0 thumbnail"`
+	NTSummary           string `xml:"https://github.com/aopontann/niji-tuu/ns/websub/1.0 summary"`
 }
 
 // MarshalRSS serializes videos into a pretty-printed RSS 2.0 XML document with yt and nt extensions.
@@ -112,6 +117,12 @@ func MarshalRSS(meta FeedMeta, videos []Video, now time.Time) ([]byte, error) {
 		}
 		if v.ActualEndTime != nil {
 			item.NTActualEnd = v.ActualEndTime.In(JST).Format(time.RFC3339)
+		}
+		if v.ViewCount != nil {
+			item.NTViewCount = strconv.FormatUint(*v.ViewCount, 10)
+		}
+		if v.ConcurrentViewers != nil {
+			item.NTConcurrentViewers = strconv.FormatUint(*v.ConcurrentViewers, 10)
 		}
 		items = append(items, item)
 	}
@@ -174,6 +185,14 @@ func UnmarshalRSS(data []byte) ([]Video, error) {
 		if err != nil {
 			return nil, fmt.Errorf("parse actualEndTime for %q: %w", it.YTVideoID, err)
 		}
+		viewCount, err := parseOptionalUint64(it.NTViewCount)
+		if err != nil {
+			return nil, fmt.Errorf("parse viewCount for %q: %w", it.YTVideoID, err)
+		}
+		concurrentViewers, err := parseOptionalUint64(it.NTConcurrentViewers)
+		if err != nil {
+			return nil, fmt.Errorf("parse concurrentViewers for %q: %w", it.YTVideoID, err)
+		}
 
 		v := Video{
 			ID:                 it.YTVideoID,
@@ -188,6 +207,8 @@ func UnmarshalRSS(data []byte) ([]Video, error) {
 			Duration:           it.NTDuration,
 			ThumbnailURL:       it.NTThumbnail,
 			URL:                it.Link,
+			ViewCount:          viewCount,
+			ConcurrentViewers:  concurrentViewers,
 		}
 		if pub != nil {
 			v.PublishedAt = *pub
@@ -211,6 +232,17 @@ func parseOptionalRFC3339(raw string) (*time.Time, error) {
 	return &t, nil
 }
 
+func parseOptionalUint64(raw string) (*uint64, error) {
+	if raw == "" {
+		return nil, nil
+	}
+	n, err := strconv.ParseUint(strings.TrimSpace(raw), 10, 64)
+	if err != nil {
+		return nil, err
+	}
+	return &n, nil
+}
+
 func formatItemDescription(v Video) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "種別: %s\n", v.Status.JapaneseLabel())
@@ -232,6 +264,12 @@ func formatItemDescription(v Video) string {
 	if v.Duration != "" {
 		fmt.Fprintf(&b, "長さ: %s\n", v.Duration)
 	}
+	if v.ViewCount != nil {
+		fmt.Fprintf(&b, "視聴回数: %s\n", formatUint64Comma(*v.ViewCount))
+	}
+	if v.ConcurrentViewers != nil {
+		fmt.Fprintf(&b, "同時視聴者数: %s\n", formatUint64Comma(*v.ConcurrentViewers))
+	}
 	if v.ThumbnailURL != "" {
 		fmt.Fprintf(&b, "サムネイル: %s\n", v.ThumbnailURL)
 	}
@@ -239,6 +277,25 @@ func formatItemDescription(v Video) string {
 		fmt.Fprintf(&b, "\n%s", v.Summary)
 	}
 	return strings.TrimRight(b.String(), "\n")
+}
+
+func formatUint64Comma(n uint64) string {
+	s := strconv.FormatUint(n, 10)
+	if len(s) <= 3 {
+		return s
+	}
+	var b strings.Builder
+	rem := len(s) % 3
+	if rem > 0 {
+		b.WriteString(s[:rem])
+	}
+	for i := rem; i < len(s); i += 3 {
+		if b.Len() > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteString(s[i : i+3])
+	}
+	return b.String()
 }
 
 func formatJST(t time.Time) string {

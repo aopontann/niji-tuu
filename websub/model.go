@@ -78,6 +78,8 @@ type RawVideo struct {
 	ScheduledStartTime      *time.Time
 	ActualStartTime         *time.Time
 	ActualEndTime           *time.Time
+	ViewCount               *uint64
+	ConcurrentViewers       *uint64
 }
 
 // Video is a classified, filtered YouTube item managed in the RSS feed.
@@ -95,6 +97,8 @@ type Video struct {
 	Duration           string
 	ThumbnailURL       string
 	URL                string
+	ViewCount          *uint64
+	ConcurrentViewers  *uint64
 }
 
 var (
@@ -240,6 +244,12 @@ func ClassifyAndFilter(raw RawVideo, channelName string, now time.Time) (Video, 
 		ThumbnailURL:       raw.ThumbnailURL,
 		URL:                youtubeWatchURLPrefix + raw.ID,
 	}
+	if status != StatusUpcoming {
+		v.ViewCount = cloneUint64Ptr(raw.ViewCount)
+	}
+	if status == StatusLive {
+		v.ConcurrentViewers = cloneUint64Ptr(raw.ConcurrentViewers)
+	}
 
 	if !ShouldKeep(v, now) {
 		return Video{}, false
@@ -333,5 +343,13 @@ func cloneTimePtr(t *time.Time) *time.Time {
 		return nil
 	}
 	cp := *t
+	return &cp
+}
+
+func cloneUint64Ptr(v *uint64) *uint64 {
+	if v == nil {
+		return nil
+	}
+	cp := *v
 	return &cp
 }
