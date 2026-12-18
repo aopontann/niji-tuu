@@ -5,6 +5,7 @@ go 1.25.3
 require google.golang.org/api v0.247.0
 
 require (
+	cloud.google.com/go/storage v1.50.0
 	github.com/amatsagu/tempest v1.3.5
 	github.com/avast/retry-go/v4 v4.6.0
 	github.com/bwmarrin/discordgo v0.29.0
@@ -27,7 +28,6 @@ require (
 	cloud.google.com/go/iam v1.5.2 // indirect
 	cloud.google.com/go/longrunning v0.6.7 // indirect
 	cloud.google.com/go/monitoring v1.24.2 // indirect
-	cloud.google.com/go/storage v1.50.0 // indirect
 	filippo.io/edwards25519 v1.1.0 // indirect
 	github.com/GoogleCloudPlatform/opentelemetry-operations-go/detectors/gcp v1.27.0 // indirect
 	github.com/GoogleCloudPlatform/opentelemetry-operations-go/exporter/metric v0.50.0 // indirect
