@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"sync"
 	"testing"
+	"time"
 )
 
 func signSHA1(secret string, body []byte) string {
@@ -129,6 +130,7 @@ func TestSubscribeChannels(t *testing.T) {
 		"my-secret",
 		864000,
 		channels,
+		SubscribeOptions{Interval: -1, MaxRetries: -1},
 	)
 
 	if report.Total != 3 || report.Succeeded != 2 || len(report.Failed) != 1 {
@@ -141,5 +143,108 @@ func TestSubscribeChannels(t *testing.T) {
 	got := received[ChannelTopicURL("UCok1")]
 	if got["callback"] != "https://example.com/websub" || got["mode"] != "subscribe" || got["verify"] != "async" || got["secret"] != "my-secret" || got["lease"] != "864000" {
 		t.Fatalf("unexpected hub form values: %+v", got)
+	}
+}
+
+func TestSubscribeChannelsPacing(t *testing.T) {
+	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer hub.Close()
+
+	channels := []Channel{
+		{ID: "UC1", Name: "One"},
+		{ID: "UC2", Name: "Two"},
+		{ID: "UC3", Name: "Three"},
+	}
+
+	start := time.Now()
+	report := SubscribeChannels(
+		context.Background(),
+		hub.Client(),
+		hub.URL,
+		"https://example.com/websub",
+		"",
+		864000,
+		channels,
+		SubscribeOptions{Interval: 40 * time.Millisecond, MaxRetries: -1},
+	)
+	elapsed := time.Since(start)
+
+	if report.Succeeded != 3 || len(report.Failed) != 0 {
+		t.Fatalf("unexpected report: %+v", report)
+	}
+	// 3 channels with 40ms interval must wait at least 2 intervals (~80ms).
+	if elapsed < 70*time.Millisecond {
+		t.Fatalf("expected paced dispatch >= 70ms, got %v", elapsed)
+	}
+}
+
+func TestSubscribeChannelsRetryOn429And5xx(t *testing.T) {
+	var (
+		mu       sync.Mutex
+		attempts = make(map[string]int)
+	)
+	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseForm(); err != nil {
+			http.Error(w, "bad form", http.StatusBadRequest)
+			return
+		}
+		topic := r.FormValue("hub.topic")
+		mu.Lock()
+		attempts[topic]++
+		n := attempts[topic]
+		mu.Unlock()
+
+		switch topic {
+		case ChannelTopicURL("UCflaky"):
+			if n == 1 {
+				w.WriteHeader(http.StatusTooManyRequests)
+				return
+			}
+			if n == 2 {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			w.WriteHeader(http.StatusAccepted)
+		case ChannelTopicURL("UCbadreq"):
+			w.WriteHeader(http.StatusBadRequest)
+		default:
+			w.WriteHeader(http.StatusAccepted)
+		}
+	}))
+	defer hub.Close()
+
+	channels := []Channel{
+		{ID: "UCflaky", Name: "Flaky"},
+		{ID: "UCbadreq", Name: "BadReq"},
+	}
+
+	report := SubscribeChannels(
+		context.Background(),
+		hub.Client(),
+		hub.URL,
+		"https://example.com/websub",
+		"",
+		864000,
+		channels,
+		SubscribeOptions{
+			Interval:       -1,
+			MaxRetries:     3,
+			RetryBaseDelay: 5 * time.Millisecond,
+		},
+	)
+
+	if report.Total != 2 || report.Succeeded != 1 || len(report.Failed) != 1 {
+		t.Fatalf("unexpected report: %+v", report)
+	}
+	if report.Failed[0].ChannelID != "UCbadreq" || report.Failed[0].StatusCode != http.StatusBadRequest {
+		t.Fatalf("unexpected failure: %+v", report.Failed[0])
+	}
+	if got := attempts[ChannelTopicURL("UCflaky")]; got != 3 {
+		t.Fatalf("UCflaky attempts = %d, want 3 (429 -> 503 -> 202)", got)
+	}
+	if got := attempts[ChannelTopicURL("UCbadreq")]; got != 1 {
+		t.Fatalf("UCbadreq attempts = %d, want 1 (400 must not retry)", got)
 	}
 }

@@ -15,15 +15,20 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 // DefaultHubURL is YouTube's public WebSub hub endpoint.
 const DefaultHubURL = "https://pubsubhubbub.appspot.com/subscribe"
 
 const (
-	youtubeTopicPrefix      = "https://www.youtube.com/xml/feeds/videos.xml?channel_id="
-	youtubeDeletedRefPrefix = "yt:video:"
-	subscribeWorkerCount    = 10
+	youtubeTopicPrefix        = "https://www.youtube.com/xml/feeds/videos.xml?channel_id="
+	youtubeDeletedRefPrefix   = "yt:video:"
+	subscribeWorkerCount      = 4
+	defaultSubscribeInterval  = 200 * time.Millisecond
+	defaultSubscribeMaxRetry  = 3
+	defaultSubscribeRetryBase = 500 * time.Millisecond
+	maxRetryAfterWait         = 5 * time.Second
 )
 
 // ChannelTopicURL builds the WebSub topic URL for a YouTube channel ID.
@@ -167,14 +172,36 @@ type SubscribeReport struct {
 	Failed    []SubscribeFailure `json:"failed,omitempty"`
 }
 
-// SubscribeChannels subscribes all given channels to the WebSub hub using bounded concurrency.
-func SubscribeChannels(ctx context.Context, client *http.Client, hubURL, callbackURL, secret string, leaseSeconds int, channels []Channel) SubscribeReport {
+// SubscribeOptions configures pacing and retry behavior for batch WebSub subscriptions.
+// Zero values apply production defaults (200ms interval, up to 3 retries, 500ms base backoff).
+type SubscribeOptions struct {
+	Interval       time.Duration
+	MaxRetries     int
+	RetryBaseDelay time.Duration
+}
+
+func (o SubscribeOptions) withDefaults() SubscribeOptions {
+	if o.Interval == 0 {
+		o.Interval = defaultSubscribeInterval
+	}
+	if o.MaxRetries == 0 {
+		o.MaxRetries = defaultSubscribeMaxRetry
+	}
+	if o.RetryBaseDelay == 0 {
+		o.RetryBaseDelay = defaultSubscribeRetryBase
+	}
+	return o
+}
+
+// SubscribeChannels subscribes all given channels to the WebSub hub with paced dispatch and 429/5xx retries.
+func SubscribeChannels(ctx context.Context, client *http.Client, hubURL, callbackURL, secret string, leaseSeconds int, channels []Channel, opts SubscribeOptions) SubscribeReport {
 	if hubURL == "" {
 		hubURL = DefaultHubURL
 	}
 	if client == nil {
 		client = http.DefaultClient
 	}
+	opts = opts.withDefaults()
 
 	report := SubscribeReport{Total: len(channels)}
 	if len(channels) == 0 {
@@ -197,7 +224,7 @@ func SubscribeChannels(ctx context.Context, client *http.Client, hubURL, callbac
 		go func() {
 			defer wg.Done()
 			for ch := range jobs {
-				statusCode, err := subscribeOne(ctx, client, hubURL, callbackURL, secret, leaseSeconds, ch.ID)
+				statusCode, err := subscribeOneWithRetry(ctx, client, hubURL, callbackURL, secret, leaseSeconds, ch.ID, opts)
 				mu.Lock()
 				if err != nil {
 					report.Failed = append(report.Failed, SubscribeFailure{
@@ -213,7 +240,27 @@ func SubscribeChannels(ctx context.Context, client *http.Client, hubURL, callbac
 		}()
 	}
 
-	for _, ch := range channels {
+	var ticker *time.Ticker
+	if opts.Interval > 0 {
+		ticker = time.NewTicker(opts.Interval)
+		defer ticker.Stop()
+	}
+
+	for i, ch := range channels {
+		if i > 0 && ticker != nil {
+			select {
+			case <-ctx.Done():
+				mu.Lock()
+				report.Failed = append(report.Failed, SubscribeFailure{
+					ChannelID: ch.ID,
+					Error:     ctx.Err().Error(),
+				})
+				mu.Unlock()
+				continue
+			case <-ticker.C:
+			}
+		}
+
 		select {
 		case <-ctx.Done():
 			mu.Lock()
@@ -231,7 +278,72 @@ func SubscribeChannels(ctx context.Context, client *http.Client, hubURL, callbac
 	return report
 }
 
-func subscribeOne(ctx context.Context, client *http.Client, hubURL, callbackURL, secret string, leaseSeconds int, channelID string) (int, error) {
+func subscribeOneWithRetry(ctx context.Context, client *http.Client, hubURL, callbackURL, secret string, leaseSeconds int, channelID string, opts SubscribeOptions) (int, error) {
+	maxRetries := opts.MaxRetries
+	if maxRetries < 0 {
+		maxRetries = 0
+	}
+
+	var (
+		statusCode int
+		err        error
+	)
+	for attempt := 0; attempt <= maxRetries; attempt++ {
+		var retryAfter time.Duration
+		statusCode, retryAfter, err = subscribeOne(ctx, client, hubURL, callbackURL, secret, leaseSeconds, channelID)
+		if err == nil {
+			return statusCode, nil
+		}
+		if attempt == maxRetries || ctx.Err() != nil || !isRetryableSubscribeError(statusCode) {
+			return statusCode, err
+		}
+
+		wait := retryAfter
+		if wait <= 0 {
+			wait = opts.RetryBaseDelay << attempt
+		}
+		if wait > maxRetryAfterWait {
+			wait = maxRetryAfterWait
+		}
+		if sleepErr := sleepContext(ctx, wait); sleepErr != nil {
+			return statusCode, sleepErr
+		}
+	}
+	return statusCode, err
+}
+
+func isRetryableSubscribeError(statusCode int) bool {
+	return statusCode == 0 || statusCode == http.StatusTooManyRequests || statusCode >= 500
+}
+
+func parseRetryAfter(header string) time.Duration {
+	raw := strings.TrimSpace(header)
+	if raw == "" {
+		return 0
+	}
+	if secs, err := strconv.Atoi(raw); err == nil && secs > 0 {
+		return time.Duration(secs) * time.Second
+	}
+	if t, err := http.ParseTime(raw); err == nil {
+		if d := time.Until(t); d > 0 {
+			return d
+		}
+	}
+	return 0
+}
+
+func sleepContext(ctx context.Context, d time.Duration) error {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
+func subscribeOne(ctx context.Context, client *http.Client, hubURL, callbackURL, secret string, leaseSeconds int, channelID string) (int, time.Duration, error) {
 	form := url.Values{}
 	form.Set("hub.callback", callbackURL)
 	form.Set("hub.topic", ChannelTopicURL(channelID))
@@ -246,20 +358,21 @@ func subscribeOne(ctx context.Context, client *http.Client, hubURL, callbackURL,
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, hubURL, strings.NewReader(form.Encode()))
 	if err != nil {
-		return 0, fmt.Errorf("build subscribe request: %w", err)
+		return 0, 0, fmt.Errorf("build subscribe request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return 0, fmt.Errorf("send subscribe request: %w", err)
+		return 0, 0, fmt.Errorf("send subscribe request: %w", err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return resp.StatusCode, fmt.Errorf("hub returned status %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+		retryAfter := parseRetryAfter(resp.Header.Get("Retry-After"))
+		return resp.StatusCode, retryAfter, fmt.Errorf("hub returned status %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
 	}
 	_, _ = io.Copy(io.Discard, resp.Body)
-	return resp.StatusCode, nil
+	return resp.StatusCode, 0, nil
 }
