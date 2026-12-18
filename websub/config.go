@@ -1,0 +1,97 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"strconv"
+	"strings"
+)
+
+const defaultWebSubLeaseSeconds = 864000 // 10 days
+
+// Config holds runtime configuration parsed from environment variables.
+type Config struct {
+	Port               string
+	ChannelsCSVPath    string
+	YouTubeAPIKey      string
+	StorageMode        string
+	GCSBucket          string
+	GCSObject          string
+	GCSCacheControl    string
+	RSSFilePath        string
+	WebSubCallbackURL  string
+	WebSubSecret       string
+	WebSubHubURL       string
+	WebSubLeaseSeconds int
+	AdminToken         string
+	FeedMeta           FeedMeta
+}
+
+// LoadConfig parses and validates environment variables into Config.
+func LoadConfig() (Config, error) {
+	gcsBucket := strings.TrimSpace(os.Getenv("GCS_BUCKET"))
+	storageMode := strings.ToLower(strings.TrimSpace(os.Getenv("STORAGE_MODE")))
+	if storageMode == "" {
+		if gcsBucket != "" {
+			storageMode = "gcs"
+		} else {
+			storageMode = "file"
+		}
+	}
+
+	leaseSeconds := defaultWebSubLeaseSeconds
+	if raw := strings.TrimSpace(os.Getenv("WEBSUB_LEASE_SECONDS")); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n <= 0 {
+			return Config{}, fmt.Errorf("invalid WEBSUB_LEASE_SECONDS %q: must be a positive integer", raw)
+		}
+		leaseSeconds = n
+	}
+
+	cfg := Config{
+		Port:               envOrDefault("PORT", "8080"),
+		ChannelsCSVPath:    strings.TrimSpace(os.Getenv("CHANNELS_CSV_PATH")),
+		YouTubeAPIKey:      strings.TrimSpace(os.Getenv("YOUTUBE_API_KEY")),
+		StorageMode:        storageMode,
+		GCSBucket:          gcsBucket,
+		GCSObject:          envOrDefault("GCS_OBJECT", "rss.xml"),
+		GCSCacheControl:    envOrDefault("GCS_CACHE_CONTROL", defaultGCSCacheControl),
+		RSSFilePath:        envOrDefault("RSS_FILE_PATH", "rss.xml"),
+		WebSubCallbackURL:  strings.TrimSpace(os.Getenv("WEBSUB_CALLBACK_URL")),
+		WebSubSecret:       strings.TrimSpace(os.Getenv("WEBSUB_SECRET")),
+		WebSubHubURL:       envOrDefault("WEBSUB_HUB_URL", DefaultHubURL),
+		WebSubLeaseSeconds: leaseSeconds,
+		AdminToken:         strings.TrimSpace(os.Getenv("ADMIN_TOKEN")),
+		FeedMeta: FeedMeta{
+			Title:       envOrDefault("FEED_TITLE", "YouTube WebSub Feed"),
+			Link:        envOrDefault("FEED_LINK", "https://www.youtube.com/"),
+			Description: envOrDefault("FEED_DESCRIPTION", "YouTube live streams, videos, and shorts managed via WebSub"),
+		},
+	}
+
+	if cfg.YouTubeAPIKey == "" {
+		return Config{}, errors.New("YOUTUBE_API_KEY is required")
+	}
+	if cfg.AdminToken == "" {
+		return Config{}, errors.New("ADMIN_TOKEN is required")
+	}
+	switch cfg.StorageMode {
+	case "file":
+	case "gcs":
+		if cfg.GCSBucket == "" {
+			return Config{}, errors.New("GCS_BUCKET is required when STORAGE_MODE=gcs")
+		}
+	default:
+		return Config{}, fmt.Errorf("invalid STORAGE_MODE %q: must be \"gcs\" or \"file\"", cfg.StorageMode)
+	}
+
+	return cfg, nil
+}
+
+func envOrDefault(key, fallback string) string {
+	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+		return v
+	}
+	return fallback
+}
