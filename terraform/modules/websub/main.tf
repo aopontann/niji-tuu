@@ -1,8 +1,9 @@
 locals {
-  service_host     = "${var.service_name}-${var.project_number}.${var.region}.run.app"
-  service_base_url = "https://${local.service_host}"
-  callback_url     = "${local.service_base_url}/websub"
-  worker_url       = "${local.service_base_url}/tasks/update"
+  service_host             = "${var.service_name}-${var.project_number}.${var.region}.run.app"
+  service_base_url         = "https://${local.service_host}"
+  callback_url             = "${local.service_base_url}/websub"
+  worker_url               = "${local.service_base_url}/tasks/update"
+  tasks_invoker_account_id = "${substr(var.service_name, 0, 15)}-tasks-${substr(sha256(var.service_name), 0, 8)}"
   secret_keys = toset([
     "youtube-api-key",
     "websub-secret",
@@ -38,7 +39,7 @@ resource "google_storage_bucket_iam_member" "runner_object_admin" {
 
 resource "google_service_account" "tasks_invoker" {
   project      = var.project_id
-  account_id   = "${substr(var.service_name, 0, 20)}-tasks"
+  account_id   = local.tasks_invoker_account_id
   display_name = "${var.service_name} Cloud Tasks invoker"
 }
 
