@@ -285,8 +285,8 @@ func TestSubscribePostsEnabledChannels(t *testing.T) {
 		if got := r.Form.Get("hub.verify_token"); got != "verify-token" {
 			t.Errorf("hub.verify_token = %q, want verify-token", got)
 		}
-		if got := r.Form.Get("hub.lease_seconds"); got != "604800" {
-			t.Errorf("hub.lease_seconds = %q, want 604800", got)
+		if got := r.Form.Get("hub.lease_seconds"); got != "864000" {
+			t.Errorf("hub.lease_seconds = %q, want 864000", got)
 		}
 		w.WriteHeader(http.StatusAccepted)
 	}))

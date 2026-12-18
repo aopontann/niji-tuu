@@ -290,7 +290,7 @@ func (s *Service) subscribeChannel(ctx context.Context, channelID string) error 
 	form.Set("hub.verify", "async")
 	form.Set("hub.secret", s.secret)
 	form.Set("hub.verify_token", s.verifyToken)
-	form.Set("hub.lease_seconds", "604800")
+	form.Set("hub.lease_seconds", "864000")
 
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, s.hubURL, strings.NewReader(form.Encode()))
 	if err != nil {
