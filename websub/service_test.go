@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -15,10 +16,11 @@ import (
 )
 
 type fakeYouTubeClient struct {
-	mu           sync.Mutex
-	videos       map[string]RawVideo
-	recentByChan map[string][]string
-	onFetchHook  func(videoIDs []string)
+	mu              sync.Mutex
+	videos          map[string]RawVideo
+	recentByChan    map[string][]string
+	recentErrByChan map[string]error
+	onFetchHook     func(videoIDs []string)
 }
 
 func (f *fakeYouTubeClient) FetchVideos(_ context.Context, videoIDs []string) ([]RawVideo, error) {
@@ -43,6 +45,9 @@ func (f *fakeYouTubeClient) FetchVideos(_ context.Context, videoIDs []string) ([
 func (f *fakeYouTubeClient) FetchRecentVideoIDs(_ context.Context, channelID string, _ int64) ([]string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if err := f.recentErrByChan[channelID]; err != nil {
+		return nil, err
+	}
 	return append([]string(nil), f.recentByChan[channelID]...), nil
 }
 
@@ -62,8 +67,9 @@ func newTestEnv(t *testing.T, now time.Time) (*Server, *fakeYouTubeClient, *File
 		func() time.Time { return now },
 	)
 	yt := &fakeYouTubeClient{
-		videos:       make(map[string]RawVideo),
-		recentByChan: make(map[string][]string),
+		videos:          make(map[string]RawVideo),
+		recentByChan:    make(map[string][]string),
+		recentErrByChan: make(map[string]error),
 	}
 	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusAccepted)
@@ -390,6 +396,38 @@ func TestRefreshTransitionsAndPreservesConcurrentAddition(t *testing.T) {
 	}
 	if _, exists := byID["v-concurrent"]; !exists {
 		t.Fatal("v-concurrent added during refresh should have been preserved")
+	}
+}
+
+func TestProcessBackfillReturnsErrorForFailedChannels(t *testing.T) {
+	now := time.Date(2026, 5, 10, 12, 0, 0, 0, JST)
+	srv, yt, store, _ := newTestEnv(t, now)
+
+	yt.recentByChan["UCchan1"] = []string{"bf1"}
+	yt.recentErrByChan["UCchan2"] = errors.New("temporary youtube error")
+	yt.videos["bf1"] = RawVideo{
+		ID:            "bf1",
+		ChannelID:     "UCchan1",
+		Title:         "Backfill Video",
+		PrivacyStatus: "public",
+		Duration:      "PT10M",
+		PublishedAt:   now.Add(-time.Hour),
+	}
+
+	if err := srv.processFeedTask(context.Background(), FeedTask{Kind: FeedTaskKindBackfill}); err == nil {
+		t.Fatal("backfill with a failed channel should return an error")
+	}
+
+	data, err := store.Read(context.Background())
+	if err != nil {
+		t.Fatalf("Read failed: %v", err)
+	}
+	videos, err := UnmarshalRSS(data)
+	if err != nil {
+		t.Fatalf("UnmarshalRSS failed: %v", err)
+	}
+	if len(videos) != 1 || videos[0].ID != "bf1" {
+		t.Fatalf("successful channel results should be preserved: %+v", videos)
 	}
 }
 

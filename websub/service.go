@@ -562,10 +562,19 @@ func (s *Server) processFeedTask(ctx context.Context, task FeedTask) error {
 		return err
 	case FeedTaskKindBackfill:
 		resp, err := s.runBackfill(ctx)
-		if err == nil {
-			slog.Info("backfill task completed", "channels", resp.Channels, "discovered_ids", resp.DiscoveredIDs, "fetched", resp.Fetched, "total_managed", resp.TotalManaged)
+		if err != nil {
+			return err
 		}
-		return err
+		if len(resp.Errors) > 0 {
+			failedChannelIDs := make([]string, 0, len(resp.Errors))
+			for _, channelErr := range resp.Errors {
+				failedChannelIDs = append(failedChannelIDs, channelErr.ChannelID)
+			}
+			slog.Warn("backfill task completed with channel errors", "failed_channels", len(resp.Errors), "channel_ids", failedChannelIDs)
+			return fmt.Errorf("backfill failed for %d channels", len(resp.Errors))
+		}
+		slog.Info("backfill task completed", "channels", resp.Channels, "discovered_ids", resp.DiscoveredIDs, "fetched", resp.Fetched, "total_managed", resp.TotalManaged)
+		return nil
 	default:
 		return fmt.Errorf("unknown feed task kind %q", task.Kind)
 	}
