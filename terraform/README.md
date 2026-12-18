@@ -80,7 +80,7 @@ for ROLE in \
   roles/iam.serviceAccountUser \
   roles/secretmanager.admin \
   roles/run.admin \
-  roles/cloudtasks.admin \
+  roles/cloudtasks.queueAdmin \
   roles/cloudscheduler.admin; do
   gcloud projects add-iam-policy-binding "${PROJECT_ID}" \
     --member="serviceAccount:${CI_SA_EMAIL}" \
@@ -142,12 +142,12 @@ GitHub リポジトリの **Settings > Secrets and variables > Actions** に以�
 
 ## 4. 初回デプロイ手順
 
-既存環境に Cloud Tasks を追加する場合は、`apply` 前に CI 用サービスアカウントへ `roles/cloudtasks.admin` を1回付与してください。
+既存環境に Cloud Tasks を追加する場合は、`apply` 前に CI 用サービスアカウントへ `roles/cloudtasks.queueAdmin` を1回付与してください。このロールは task の作成・実行・削除権限を含みません。ただし queue 管理権限には purge も含まれます。厳密な最小権限にする場合は、`cloudtasks.queues.create`、`delete`、`get`、`update`、`getIamPolicy`、`setIamPolicy` だけを持つカスタムロールを使用してください。
 
 ```bash
 gcloud projects add-iam-policy-binding "${PROJECT_ID}" \
   --member="serviceAccount:${CI_SA_EMAIL}" \
-  --role="roles/cloudtasks.admin" \
+  --role="roles/cloudtasks.queueAdmin" \
   --condition=None
 ```
 
