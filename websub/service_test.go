@@ -106,7 +106,8 @@ func TestRefreshDoesNotDeleteConcurrentlyUpdatedVideo(t *testing.T) {
 	memoryStore := NewMemoryStore(func() time.Time { return now })
 	video := baseVideo("video-1", channelID, BroadcastStatusVideo, now.Add(-time.Hour))
 	video.FirstSeenAt = now.Add(-2 * time.Hour)
-	video.LastRefreshedAt = now.Add(-2 * time.Hour)
+	lastRefreshedAt := now.Add(-2 * time.Hour)
+	video.LastRefreshedAt = &lastRefreshedAt
 	if err := memoryStore.Update(context.Background(), func(state *State) error {
 		state.Videos[video.VideoID] = video
 		return nil

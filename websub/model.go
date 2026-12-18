@@ -36,7 +36,7 @@ type Video struct {
 	ThumbnailURL       string          `json:"thumbnail_url"`
 	FirstSeenAt        time.Time       `json:"first_seen_at"`
 	LastSeenAt         time.Time       `json:"last_seen_at"`
-	LastRefreshedAt    time.Time       `json:"last_refreshed_at,omitzero"`
+	LastRefreshedAt    *time.Time      `json:"last_refreshed_at"`
 }
 
 type State struct {
@@ -68,7 +68,8 @@ func upsertVideo(state *State, video Video, now time.Time) {
 	}
 	video.LastSeenAt = now
 	if video.APIConfirmed {
-		video.LastRefreshedAt = now
+		lastRefreshedAt := now
+		video.LastRefreshedAt = &lastRefreshedAt
 	}
 	state.Videos[video.VideoID] = video
 }

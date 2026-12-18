@@ -63,8 +63,8 @@ func TestApplyRefreshedVideosPreservesFirstSeen(t *testing.T) {
 	if !got.FirstSeenAt.Equal(firstSeen) {
 		t.Fatalf("FirstSeenAt = %s, want %s", got.FirstSeenAt, firstSeen)
 	}
-	if !got.LastRefreshedAt.Equal(now) {
-		t.Fatalf("LastRefreshedAt = %s, want %s", got.LastRefreshedAt, now)
+	if got.LastRefreshedAt == nil || !got.LastRefreshedAt.Equal(now) {
+		t.Fatalf("LastRefreshedAt = %v, want %s", got.LastRefreshedAt, now)
 	}
 }
 
