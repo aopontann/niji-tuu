@@ -21,22 +21,25 @@ const (
 
 // ServerConfig holds Server-level runtime settings decoupled from env loading.
 type ServerConfig struct {
-	WebSubCallbackURL  string
-	WebSubSecret       string
-	WebSubHubURL       string
-	WebSubLeaseSeconds int
-	AdminToken         string
+	WebSubCallbackURL        string
+	WebSubSecret             string
+	WebSubHubURL             string
+	WebSubLeaseSeconds       int
+	AdminToken               string
+	TasksOIDCAudience        string
+	TasksServiceAccountEmail string
 }
 
 // Server handles WebSub callbacks, RSS serving, and admin maintenance endpoints.
 type Server struct {
-	cfg          ServerConfig
-	channels     []Channel
-	channelsByID map[string]Channel
-	store        FeedStore
-	yt           YouTubeClient
-	httpClient   *http.Client
-	now          func() time.Time
+	cfg           ServerConfig
+	channels      []Channel
+	channelsByID  map[string]Channel
+	store         FeedStore
+	yt            YouTubeClient
+	httpClient    *http.Client
+	taskPublisher FeedTaskPublisher
+	now           func() time.Time
 }
 
 // NewServer constructs a Server with the given dependencies.
@@ -47,6 +50,7 @@ func NewServer(
 	store FeedStore,
 	yt YouTubeClient,
 	httpClient *http.Client,
+	taskPublisher FeedTaskPublisher,
 	now func() time.Time,
 ) *Server {
 	if httpClient == nil {
@@ -58,7 +62,7 @@ func NewServer(
 	if cfg.WebSubHubURL == "" {
 		cfg.WebSubHubURL = DefaultHubURL
 	}
-	return &Server{
+	s := &Server{
 		cfg:          cfg,
 		channels:     channels,
 		channelsByID: channelsByID,
@@ -67,6 +71,11 @@ func NewServer(
 		httpClient:   httpClient,
 		now:          now,
 	}
+	if taskPublisher == nil {
+		taskPublisher = inlineFeedTaskPublisher{processor: s}
+	}
+	s.taskPublisher = taskPublisher
+	return s
 }
 
 // Handler returns the HTTP handler with all service routes registered.
@@ -79,6 +88,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /refresh", s.requireAdmin(s.handleRefresh))
 	mux.HandleFunc("POST /subscribe", s.requireAdmin(s.handleSubscribe))
 	mux.HandleFunc("POST /backfill", s.requireAdmin(s.handleBackfill))
+	mux.HandleFunc("POST /tasks/update", s.handleFeedTask)
 	return mux
 }
 
@@ -177,13 +187,22 @@ func (s *Server) handleWebSubNotify(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	task := NewNotificationFeedTask(upsertIDs, notif.DeletedVideoIDs)
+	if err := s.taskPublisher.Enqueue(r.Context(), task); err != nil {
+		slog.Error("failed to enqueue websub notification", "video_ids", upsertIDs, "error", err)
+		http.Error(w, "failed to enqueue notification", http.StatusInternalServerError)
+		return
+	}
+
+	w.WriteHeader(http.StatusAccepted)
+}
+
+func (s *Server) processNotification(ctx context.Context, upsertIDs, deletedVideoIDs []string) error {
 	fetchedByID := make(map[string]RawVideo, len(upsertIDs))
 	if len(upsertIDs) > 0 {
-		raws, err := s.yt.FetchVideos(r.Context(), upsertIDs)
+		raws, err := s.yt.FetchVideos(ctx, upsertIDs)
 		if err != nil {
-			slog.Error("failed to fetch notified videos", "video_ids", upsertIDs, "error", err)
-			http.Error(w, "failed to fetch video metadata", http.StatusInternalServerError)
-			return
+			return fmt.Errorf("fetch notified videos: %w", err)
 		}
 		for _, raw := range raws {
 			fetchedByID[raw.ID] = raw
@@ -191,13 +210,13 @@ func (s *Server) handleWebSubNotify(w http.ResponseWriter, r *http.Request) {
 	}
 
 	now := s.now()
-	err = s.store.Update(r.Context(), func(current []Video) ([]Video, bool, error) {
+	err := s.store.Update(ctx, func(current []Video) ([]Video, bool, error) {
 		byID := make(map[string]Video, len(current)+len(upsertIDs))
 		for _, v := range current {
 			byID[v.ID] = v
 		}
 
-		for _, delID := range notif.DeletedVideoIDs {
+		for _, delID := range deletedVideoIDs {
 			delete(byID, delID)
 		}
 
@@ -228,12 +247,9 @@ func (s *Server) handleWebSubNotify(w http.ResponseWriter, r *http.Request) {
 		return next, !videosEqual(current, next), nil
 	})
 	if err != nil {
-		slog.Error("failed to update feed on websub notification", "error", err)
-		http.Error(w, "failed to update feed", http.StatusInternalServerError)
-		return
+		return fmt.Errorf("update feed on websub notification: %w", err)
 	}
-
-	w.WriteHeader(http.StatusNoContent)
+	return nil
 }
 
 type refreshResponse struct {
@@ -242,23 +258,31 @@ type refreshResponse struct {
 	Removed   int `json:"removed"`
 }
 
+type queuedResponse struct {
+	Queued bool `json:"queued"`
+}
+
 func (s *Server) handleRefresh(w http.ResponseWriter, r *http.Request) {
-	data, err := s.store.Read(r.Context())
-	if err != nil {
-		slog.Error("failed to read feed for refresh", "error", err)
-		http.Error(w, "failed to read feed", http.StatusInternalServerError)
+	if err := s.taskPublisher.Enqueue(r.Context(), FeedTask{Kind: FeedTaskKindRefresh}); err != nil {
+		slog.Error("failed to enqueue refresh", "error", err)
+		http.Error(w, "failed to enqueue refresh", http.StatusInternalServerError)
 		return
+	}
+	writeJSON(w, http.StatusAccepted, queuedResponse{Queued: true})
+}
+
+func (s *Server) runRefresh(ctx context.Context) (refreshResponse, error) {
+	data, err := s.store.Read(ctx)
+	if err != nil {
+		return refreshResponse{}, fmt.Errorf("read feed for refresh: %w", err)
 	}
 	snapshot, err := UnmarshalRSS(data)
 	if err != nil {
-		slog.Error("failed to unmarshal feed for refresh", "error", err)
-		http.Error(w, "failed to parse feed", http.StatusInternalServerError)
-		return
+		return refreshResponse{}, fmt.Errorf("unmarshal feed for refresh: %w", err)
 	}
 
 	if len(snapshot) == 0 {
-		writeJSON(w, http.StatusOK, refreshResponse{})
-		return
+		return refreshResponse{}, nil
 	}
 
 	queriedIDs := make([]string, 0, len(snapshot))
@@ -274,11 +298,9 @@ func (s *Server) handleRefresh(w http.ResponseWriter, r *http.Request) {
 		queriedIDs = append(queriedIDs, v.ID)
 	}
 
-	raws, err := s.yt.FetchVideos(r.Context(), queriedIDs)
+	raws, err := s.yt.FetchVideos(ctx, queriedIDs)
 	if err != nil {
-		slog.Error("failed to fetch videos during refresh", "count", len(queriedIDs), "error", err)
-		http.Error(w, "failed to fetch videos", http.StatusInternalServerError)
-		return
+		return refreshResponse{}, fmt.Errorf("fetch videos during refresh: %w", err)
 	}
 	fetchedByID := make(map[string]RawVideo, len(raws))
 	for _, raw := range raws {
@@ -287,7 +309,7 @@ func (s *Server) handleRefresh(w http.ResponseWriter, r *http.Request) {
 
 	now := s.now()
 	var kept, removed int
-	err = s.store.Update(r.Context(), func(latest []Video) ([]Video, bool, error) {
+	err = s.store.Update(ctx, func(latest []Video) ([]Video, bool, error) {
 		kept = 0
 		removed = 0
 		next := make([]Video, 0, len(latest))
@@ -324,16 +346,14 @@ func (s *Server) handleRefresh(w http.ResponseWriter, r *http.Request) {
 		return next, !videosEqual(latest, next), nil
 	})
 	if err != nil {
-		slog.Error("failed to save refreshed feed", "error", err)
-		http.Error(w, "failed to save feed", http.StatusInternalServerError)
-		return
+		return refreshResponse{}, fmt.Errorf("save refreshed feed: %w", err)
 	}
 
-	writeJSON(w, http.StatusOK, refreshResponse{
+	return refreshResponse{
 		Refreshed: len(queriedIDs),
 		Kept:      kept,
 		Removed:   removed,
-	})
+	}, nil
 }
 
 type backfillChannelError struct {
@@ -453,18 +473,17 @@ func (s *Server) runBackfill(ctx context.Context) (backfillResponse, error) {
 }
 
 func (s *Server) handleBackfill(w http.ResponseWriter, r *http.Request) {
-	res, err := s.runBackfill(r.Context())
-	if err != nil {
-		slog.Error("backfill failed", "error", err)
-		http.Error(w, "backfill failed", http.StatusInternalServerError)
+	if err := s.taskPublisher.Enqueue(r.Context(), FeedTask{Kind: FeedTaskKindBackfill}); err != nil {
+		slog.Error("failed to enqueue backfill", "error", err)
+		http.Error(w, "failed to enqueue backfill", http.StatusInternalServerError)
 		return
 	}
-	writeJSON(w, http.StatusOK, res)
+	writeJSON(w, http.StatusAccepted, queuedResponse{Queued: true})
 }
 
 type subscribeResponse struct {
-	Subscribe SubscribeReport   `json:"subscribe"`
-	Backfill  *backfillResponse `json:"backfill,omitempty"`
+	Subscribe      SubscribeReport `json:"subscribe"`
+	BackfillQueued bool            `json:"backfill_queued,omitempty"`
 }
 
 func (s *Server) handleSubscribe(w http.ResponseWriter, r *http.Request) {
@@ -485,17 +504,73 @@ func (s *Server) handleSubscribe(w http.ResponseWriter, r *http.Request) {
 	)
 
 	resp := subscribeResponse{Subscribe: subReport}
+	status := http.StatusOK
 	if r.URL.Query().Get("backfill") == "true" {
-		bf, err := s.runBackfill(r.Context())
-		if err != nil {
-			slog.Error("backfill during subscribe failed", "error", err)
-			http.Error(w, "subscribe succeeded but backfill failed", http.StatusInternalServerError)
+		if err := s.taskPublisher.Enqueue(r.Context(), FeedTask{Kind: FeedTaskKindBackfill}); err != nil {
+			slog.Error("failed to enqueue backfill during subscribe", "error", err)
+			http.Error(w, "subscribe succeeded but backfill enqueue failed", http.StatusInternalServerError)
 			return
 		}
-		resp.Backfill = &bf
+		resp.BackfillQueued = true
+		status = http.StatusAccepted
 	}
 
-	writeJSON(w, http.StatusOK, resp)
+	writeJSON(w, status, resp)
+}
+
+func (s *Server) handleFeedTask(w http.ResponseWriter, r *http.Request) {
+	if err := validateCloudTasksOIDC(r.Context(), r.Header.Get("Authorization"), s.cfg.TasksOIDCAudience, s.cfg.TasksServiceAccountEmail); err != nil {
+		slog.Warn("rejected feed task", "error", err)
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxFeedTaskBodyBytes+1))
+	if err != nil {
+		http.Error(w, "failed to read request body", http.StatusBadRequest)
+		return
+	}
+	if len(body) > maxFeedTaskBodyBytes {
+		http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
+		return
+	}
+	task, err := parseFeedTask(body)
+	if err != nil {
+		slog.Warn("invalid feed task", "error", err)
+		http.Error(w, "invalid feed task", http.StatusBadRequest)
+		return
+	}
+
+	if err := s.processFeedTask(r.Context(), task); err != nil {
+		slog.Error("feed task failed", "kind", task.Kind, "error", err)
+		http.Error(w, "feed task failed", http.StatusInternalServerError)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) processFeedTask(ctx context.Context, task FeedTask) error {
+	if err := task.Validate(); err != nil {
+		return err
+	}
+	switch task.Kind {
+	case FeedTaskKindNotification:
+		return s.processNotification(ctx, task.Notification.UpsertVideoIDs, task.Notification.DeleteVideoIDs)
+	case FeedTaskKindRefresh:
+		resp, err := s.runRefresh(ctx)
+		if err == nil {
+			slog.Info("refresh task completed", "refreshed", resp.Refreshed, "kept", resp.Kept, "removed", resp.Removed)
+		}
+		return err
+	case FeedTaskKindBackfill:
+		resp, err := s.runBackfill(ctx)
+		if err == nil {
+			slog.Info("backfill task completed", "channels", resp.Channels, "discovered_ids", resp.DiscoveredIDs, "fetched", resp.Fetched, "total_managed", resp.TotalManaged)
+		}
+		return err
+	default:
+		return fmt.Errorf("unknown feed task kind %q", task.Kind)
+	}
 }
 
 func (s *Server) requireAdmin(next http.HandlerFunc) http.HandlerFunc {

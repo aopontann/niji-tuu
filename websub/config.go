@@ -12,20 +12,27 @@ const defaultWebSubLeaseSeconds = 864000 // 10 days
 
 // Config holds runtime configuration parsed from environment variables.
 type Config struct {
-	Port               string
-	ChannelsCSVPath    string
-	YouTubeAPIKey      string
-	StorageMode        string
-	GCSBucket          string
-	GCSObject          string
-	GCSCacheControl    string
-	RSSFilePath        string
-	WebSubCallbackURL  string
-	WebSubSecret       string
-	WebSubHubURL       string
-	WebSubLeaseSeconds int
-	AdminToken         string
-	FeedMeta           FeedMeta
+	Port                     string
+	ChannelsCSVPath          string
+	YouTubeAPIKey            string
+	StorageMode              string
+	GCSBucket                string
+	GCSObject                string
+	GCSCacheControl          string
+	RSSFilePath              string
+	WebSubCallbackURL        string
+	WebSubSecret             string
+	WebSubHubURL             string
+	WebSubLeaseSeconds       int
+	AdminToken               string
+	TasksMode                string
+	TasksProjectID           string
+	TasksLocation            string
+	TasksQueue               string
+	TasksWorkerURL           string
+	TasksOIDCAudience        string
+	TasksServiceAccountEmail string
+	FeedMeta                 FeedMeta
 }
 
 // LoadConfig parses and validates environment variables into Config.
@@ -50,19 +57,26 @@ func LoadConfig() (Config, error) {
 	}
 
 	cfg := Config{
-		Port:               envOrDefault("PORT", "8080"),
-		ChannelsCSVPath:    strings.TrimSpace(os.Getenv("CHANNELS_CSV_PATH")),
-		YouTubeAPIKey:      strings.TrimSpace(os.Getenv("YOUTUBE_API_KEY")),
-		StorageMode:        storageMode,
-		GCSBucket:          gcsBucket,
-		GCSObject:          envOrDefault("GCS_OBJECT", "rss.xml"),
-		GCSCacheControl:    envOrDefault("GCS_CACHE_CONTROL", defaultGCSCacheControl),
-		RSSFilePath:        envOrDefault("RSS_FILE_PATH", "rss.xml"),
-		WebSubCallbackURL:  strings.TrimSpace(os.Getenv("WEBSUB_CALLBACK_URL")),
-		WebSubSecret:       strings.TrimSpace(os.Getenv("WEBSUB_SECRET")),
-		WebSubHubURL:       envOrDefault("WEBSUB_HUB_URL", DefaultHubURL),
-		WebSubLeaseSeconds: leaseSeconds,
-		AdminToken:         strings.TrimSpace(os.Getenv("ADMIN_TOKEN")),
+		Port:                     envOrDefault("PORT", "8080"),
+		ChannelsCSVPath:          strings.TrimSpace(os.Getenv("CHANNELS_CSV_PATH")),
+		YouTubeAPIKey:            strings.TrimSpace(os.Getenv("YOUTUBE_API_KEY")),
+		StorageMode:              storageMode,
+		GCSBucket:                gcsBucket,
+		GCSObject:                envOrDefault("GCS_OBJECT", "rss.xml"),
+		GCSCacheControl:          envOrDefault("GCS_CACHE_CONTROL", defaultGCSCacheControl),
+		RSSFilePath:              envOrDefault("RSS_FILE_PATH", "rss.xml"),
+		WebSubCallbackURL:        strings.TrimSpace(os.Getenv("WEBSUB_CALLBACK_URL")),
+		WebSubSecret:             strings.TrimSpace(os.Getenv("WEBSUB_SECRET")),
+		WebSubHubURL:             envOrDefault("WEBSUB_HUB_URL", DefaultHubURL),
+		WebSubLeaseSeconds:       leaseSeconds,
+		AdminToken:               strings.TrimSpace(os.Getenv("ADMIN_TOKEN")),
+		TasksMode:                strings.ToLower(envOrDefault("TASKS_MODE", "inline")),
+		TasksProjectID:           strings.TrimSpace(os.Getenv("TASKS_PROJECT_ID")),
+		TasksLocation:            strings.TrimSpace(os.Getenv("TASKS_LOCATION")),
+		TasksQueue:               strings.TrimSpace(os.Getenv("TASKS_QUEUE")),
+		TasksWorkerURL:           strings.TrimSpace(os.Getenv("TASKS_WORKER_URL")),
+		TasksOIDCAudience:        strings.TrimSpace(os.Getenv("TASKS_OIDC_AUDIENCE")),
+		TasksServiceAccountEmail: strings.TrimSpace(os.Getenv("TASKS_SERVICE_ACCOUNT")),
 		FeedMeta: FeedMeta{
 			Title:       envOrDefault("FEED_TITLE", "YouTube WebSub Feed"),
 			Link:        envOrDefault("FEED_LINK", "https://www.youtube.com/"),
@@ -84,6 +98,33 @@ func LoadConfig() (Config, error) {
 		}
 	default:
 		return Config{}, fmt.Errorf("invalid STORAGE_MODE %q: must be \"gcs\" or \"file\"", cfg.StorageMode)
+	}
+
+	switch cfg.TasksMode {
+	case "inline":
+	case "cloud_tasks":
+		required := []struct {
+			name  string
+			value string
+		}{
+			{"TASKS_PROJECT_ID", cfg.TasksProjectID},
+			{"TASKS_LOCATION", cfg.TasksLocation},
+			{"TASKS_QUEUE", cfg.TasksQueue},
+			{"TASKS_WORKER_URL", cfg.TasksWorkerURL},
+			{"TASKS_OIDC_AUDIENCE", cfg.TasksOIDCAudience},
+			{"TASKS_SERVICE_ACCOUNT", cfg.TasksServiceAccountEmail},
+		}
+		missing := make([]string, 0, len(required))
+		for _, field := range required {
+			if field.value == "" {
+				missing = append(missing, field.name)
+			}
+		}
+		if len(missing) > 0 {
+			return Config{}, fmt.Errorf("%s are required when TASKS_MODE=cloud_tasks", strings.Join(missing, ", "))
+		}
+	default:
+		return Config{}, fmt.Errorf("invalid TASKS_MODE %q: must be \"cloud_tasks\" or \"inline\"", cfg.TasksMode)
 	}
 
 	return cfg, nil

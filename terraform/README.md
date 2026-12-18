@@ -14,13 +14,13 @@ terraform/
 ├── versions.tf             # Terraform >= 1.6.0 / hashicorp/google ~> 6.0
 └── modules/
     └── websub/
-        ├── main.tf         # GCS バケット、専用 SA、Secret Manager、Cloud Run v2、Cloud Scheduler
+        ├── main.tf         # GCS バケット、専用 SA、Secret Manager、Cloud Run v2、Cloud Tasks、Cloud Scheduler
         ├── outputs.tf
         ├── variables.tf
         └── versions.tf
 ```
 
-- **Terraform (`.github/workflows/terraform.yml`)**: GCP リソース・IAM・Secret Manager の箱・Cloud Run 環境変数・Cloud Scheduler を管理します。初回作成時は公式サンプルイメージ (`us-docker.pkg.dev/cloudrun/container/hello`) とダミーの初期 Secret バージョンを投入し、`lifecycle.ignore_changes` でコンテナイメージと Secret 値の変更を無視します。
+- **Terraform (`.github/workflows/terraform.yml`)**: GCP リソース・IAM・Secret Manager の箱・Cloud Run 環境変数・Cloud Tasks queue・Cloud Scheduler を管理します。初回作成時は公式サンプルイメージ (`us-docker.pkg.dev/cloudrun/container/hello`) とダミーの初期 Secret バージョンを投入し、`lifecycle.ignore_changes` でコンテナイメージと Secret 値の変更を無視します。
 - **アプリデプロイ (`.github/workflows/deploy-websub.yml`)**: `ko build` で Go バイナリ（`websub/channels.csv` 埋め込み）をコンテナ化して Artifact Registry へ push し、`gcloud run services update --image` で Cloud Run のイメージのみを更新します。
 
 ## 2. 初回のみの GCP ブートストラップ手順
@@ -80,6 +80,7 @@ for ROLE in \
   roles/iam.serviceAccountUser \
   roles/secretmanager.admin \
   roles/run.admin \
+  roles/cloudtasks.admin \
   roles/cloudscheduler.admin; do
   gcloud projects add-iam-policy-binding "${PROJECT_ID}" \
     --member="serviceAccount:${CI_SA_EMAIL}" \
@@ -141,6 +142,15 @@ GitHub リポジトリの **Settings > Secrets and variables > Actions** に以�
 
 ## 4. 初回デプロイ手順
 
+既存環境に Cloud Tasks を追加する場合は、`apply` 前に CI 用サービスアカウントへ `roles/cloudtasks.admin` を1回付与してください。
+
+```bash
+gcloud projects add-iam-policy-binding "${PROJECT_ID}" \
+  --member="serviceAccount:${CI_SA_EMAIL}" \
+  --role="roles/cloudtasks.admin" \
+  --condition=None
+```
+
 1. **インフラ作成 (`Terraform` ワークフロー)**
    - GitHub の **Actions > Terraform > Run workflow** から `action: plan` を実行し、作成対象リソースを確認します。
    - 問題なければ再度 **Run workflow** から `action: apply` を実行します。
@@ -170,4 +180,4 @@ GitHub リポジトリの **Settings > Secrets and variables > Actions** に以�
      "https://<WEBSUB_SERVICE_URI>/subscribe?backfill=true"
    ```
 
-   - 以降は Cloud Scheduler が15分ごとの `/refresh` と毎週日曜 04:00 (JST) の `/subscribe`（リース更新）を自動実行し、`https://storage.googleapis.com/<RSS_BUCKET_NAME>/rss.xml` で最新フィードが公開されます。
+   - 以降は Cloud Scheduler が15分ごとの `/refresh` と毎週日曜 04:00 (JST) の `/subscribe`（リース更新）を自動実行します。これらのエンドポイントは RSS 更新タスクを Cloud Tasks に enqueue し、queue が1秒1件・同時実行1件でワーカーを呼び出して `https://storage.googleapis.com/<RSS_BUCKET_NAME>/rss.xml` を更新します。
