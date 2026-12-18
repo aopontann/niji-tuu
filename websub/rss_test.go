@@ -13,6 +13,10 @@ func TestRSSRoundTrip(t *testing.T) {
 	start := time.Date(2026, 5, 10, 19, 0, 0, 0, JST)
 	end := time.Date(2026, 5, 10, 21, 0, 0, 0, JST)
 
+	liveViews := uint64(123456)
+	liveViewers := uint64(4567)
+	endedViews := uint64(9876543)
+
 	input := []Video{
 		{
 			ID:                 "live123",
@@ -27,6 +31,8 @@ func TestRSSRoundTrip(t *testing.T) {
 			Duration:           "PT0S",
 			ThumbnailURL:       "https://i.ytimg.com/vi/live123/maxresdefault.jpg",
 			URL:                "https://www.youtube.com/watch?v=live123",
+			ViewCount:          &liveViews,
+			ConcurrentViewers:  &liveViewers,
 		},
 		{
 			ID:              "ended456",
@@ -40,6 +46,7 @@ func TestRSSRoundTrip(t *testing.T) {
 			ActualEndTime:   &end,
 			Duration:        "PT2H",
 			URL:             "https://www.youtube.com/watch?v=ended456",
+			ViewCount:       &endedViews,
 		},
 	}
 
@@ -64,6 +71,12 @@ func TestRSSRoundTrip(t *testing.T) {
 	if !strings.Contains(xmlStr, "種別: 配信中") || !strings.Contains(xmlStr, "種別: 配信終了") {
 		t.Fatalf("expected Japanese status labels in description:\n%s", xmlStr)
 	}
+	if !strings.Contains(xmlStr, "視聴回数: 123,456") || !strings.Contains(xmlStr, "同時視聴者数: 4,567") || !strings.Contains(xmlStr, "視聴回数: 9,876,543") {
+		t.Fatalf("expected formatted viewCount and concurrentViewers in description:\n%s", xmlStr)
+	}
+	if !strings.Contains(xmlStr, "<nt:viewCount>123456</nt:viewCount>") || !strings.Contains(xmlStr, "<nt:concurrentViewers>4567</nt:concurrentViewers>") {
+		t.Fatalf("expected structured metric tags in RSS:\n%s", xmlStr)
+	}
 
 	// Verify well-formed XML via standard decoder.
 	var generic any
@@ -78,6 +91,9 @@ func TestRSSRoundTrip(t *testing.T) {
 
 	if !videosEqual(input, got) {
 		t.Fatalf("round-trip mismatch:\n got: %+v\nwant: %+v", got, input)
+	}
+	if got[1].ConcurrentViewers != nil {
+		t.Fatalf("expected nil ConcurrentViewers for ended stream, got %v", *got[1].ConcurrentViewers)
 	}
 }
 

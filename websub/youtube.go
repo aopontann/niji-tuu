@@ -58,6 +58,7 @@ func (c *GoogleYouTubeClient) FetchVideos(ctx context.Context, videoIDs []string
 			"snippet",
 			"contentDetails",
 			"liveStreamingDetails",
+			"statistics",
 			"status",
 		}).Id(batch...).Context(ctx).Do()
 		if err != nil {
@@ -138,6 +139,14 @@ func convertYouTubeVideo(item *youtube.Video) RawVideo {
 		raw.ScheduledStartTime = parseRFC3339Ptr(item.LiveStreamingDetails.ScheduledStartTime)
 		raw.ActualStartTime = parseRFC3339Ptr(item.LiveStreamingDetails.ActualStartTime)
 		raw.ActualEndTime = parseRFC3339Ptr(item.LiveStreamingDetails.ActualEndTime)
+		if item.LiveStreamingDetails.ConcurrentViewers > 0 {
+			cv := item.LiveStreamingDetails.ConcurrentViewers
+			raw.ConcurrentViewers = &cv
+		}
+	}
+	if item.Statistics != nil {
+		vc := item.Statistics.ViewCount
+		raw.ViewCount = &vc
 	}
 	return raw
 }

@@ -275,6 +275,72 @@ func TestClassifyAndFilter(t *testing.T) {
 			t.Fatalf("got (%+v, %v), want StatusVideo kept", v, ok)
 		}
 	})
+
+	t.Run("metrics visibility by status", func(t *testing.T) {
+		views := uint64(5000)
+		viewers := uint64(1200)
+
+		liveRaw := RawVideo{
+			ID:                      "m-live",
+			ChannelID:               "UC1",
+			PrivacyStatus:           "public",
+			LiveBroadcastContent:    "live",
+			HasLiveStreamingDetails: true,
+			PublishedAt:             now.Add(-time.Hour),
+			ActualStartTime:         timePtr(now.Add(-30 * time.Minute)),
+			ViewCount:               &views,
+			ConcurrentViewers:       &viewers,
+		}
+		liveV, ok := ClassifyAndFilter(liveRaw, "Ch1", now)
+		if !ok || liveV.ViewCount == nil || *liveV.ViewCount != 5000 || liveV.ConcurrentViewers == nil || *liveV.ConcurrentViewers != 1200 {
+			t.Fatalf("live metrics unexpected: %+v (ok=%v)", liveV, ok)
+		}
+
+		upcomingRaw := RawVideo{
+			ID:                      "m-up",
+			ChannelID:               "UC1",
+			PrivacyStatus:           "public",
+			LiveBroadcastContent:    "upcoming",
+			HasLiveStreamingDetails: true,
+			PublishedAt:             now.Add(-time.Hour),
+			ScheduledStartTime:      timePtr(now.Add(2 * time.Hour)),
+			ViewCount:               &views,
+			ConcurrentViewers:       &viewers,
+		}
+		upV, ok := ClassifyAndFilter(upcomingRaw, "Ch1", now)
+		if !ok || upV.ViewCount != nil || upV.ConcurrentViewers != nil {
+			t.Fatalf("upcoming must omit ViewCount and ConcurrentViewers: %+v (ok=%v)", upV, ok)
+		}
+
+		endedRaw := RawVideo{
+			ID:                      "m-end",
+			ChannelID:               "UC1",
+			PrivacyStatus:           "public",
+			LiveBroadcastContent:    "none",
+			HasLiveStreamingDetails: true,
+			PublishedAt:             now.Add(-3 * time.Hour),
+			ActualEndTime:           timePtr(now.Add(-time.Hour)),
+			ViewCount:               &views,
+			ConcurrentViewers:       &viewers,
+		}
+		endV, ok := ClassifyAndFilter(endedRaw, "Ch1", now)
+		if !ok || endV.ViewCount == nil || *endV.ViewCount != 5000 || endV.ConcurrentViewers != nil {
+			t.Fatalf("ended must keep ViewCount and omit ConcurrentViewers: %+v (ok=%v)", endV, ok)
+		}
+
+		videoRaw := RawVideo{
+			ID:            "m-vid",
+			ChannelID:     "UC1",
+			PrivacyStatus: "public",
+			Duration:      "PT10M",
+			PublishedAt:   now.Add(-time.Hour),
+			ViewCount:     &views,
+		}
+		vidV, ok := ClassifyAndFilter(videoRaw, "Ch1", now)
+		if !ok || vidV.ViewCount == nil || *vidV.ViewCount != 5000 || vidV.ConcurrentViewers != nil {
+			t.Fatalf("video must keep ViewCount and omit ConcurrentViewers: %+v (ok=%v)", vidV, ok)
+		}
+	})
 }
 
 func TestSortVideos(t *testing.T) {
