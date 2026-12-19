@@ -44,11 +44,30 @@ type FeedStore interface {
 }
 
 func matchesETag(header, tag string) bool {
-	for _, value := range strings.Split(header, ",") {
-		value = strings.TrimSpace(value)
-		if value == "*" || strings.TrimPrefix(value, "W/") == tag {
+	header = strings.TrimSpace(header)
+	if header == "*" {
+		return true
+	}
+	// An opaque entity-tag can contain commas. Only a comma following
+	// its closing quote separates candidates (RFC 9110, sections 8.8.3 and 13.1.2).
+	for header != "" {
+		header = strings.TrimPrefix(header, "W/")
+		if !strings.HasPrefix(header, `"`) {
+			return false
+		}
+		end := strings.IndexByte(header[1:], '"')
+		if end < 0 {
+			return false
+		}
+		candidate := header[:end+2]
+		header = strings.TrimSpace(header[end+2:])
+		if header != "" && header[0] != ',' {
+			return false
+		}
+		if candidate == tag {
 			return true
 		}
+		header = strings.TrimSpace(strings.TrimPrefix(header, ","))
 	}
 	return false
 }

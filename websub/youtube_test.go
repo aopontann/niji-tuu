@@ -82,3 +82,24 @@ func TestYouTubeRejectsPartialResults(t *testing.T) {
 		t.Fatal("published partial batch")
 	}
 }
+
+func TestMalformedTagsPreserveSnapshot(t *testing.T) {
+	for _, tags := range []string{`[null]`, `["ok",42]`} {
+		t.Run(tags, func(t *testing.T) {
+			api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				fmt.Fprintf(w, `{"items":[{"id":"v","status":{"privacyStatus":"public"},"snippet":{"channelId":"UCchan1","liveBroadcastContent":"live","tags":%s}}]}`, tags)
+			}))
+			defer api.Close()
+			now := time.Now().UTC()
+			srv, _, store, _ := newTestEnv(t, now)
+			srv.yt = &GoogleYouTubeClient{api.Client(), api.URL + "/"}
+			seed(t, store, now, Video{ID: "v", Status: StatusLive})
+			if err := srv.processFeedTask(t.Context(), FeedTask{Kind: FeedTaskKindRefresh}); err == nil {
+				t.Error("accepted malformed tags")
+			}
+			if !readDoc(t, store).GeneratedAt.Equal(now) {
+				t.Error("overwrote previous snapshot")
+			}
+		})
+	}
+}

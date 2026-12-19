@@ -74,7 +74,7 @@ type videoItem struct {
 	ID      string
 	Snippet *struct {
 		ChannelID, ChannelTitle, Title, Description, LiveBroadcastContent, PublishedAt string
-		Tags                                                                           []string
+		Tags                                                                           tagList
 	}
 	Status               *struct{ PrivacyStatus string }
 	ContentDetails       *struct{ Duration string }

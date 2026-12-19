@@ -79,6 +79,12 @@ func TestSnapshotRouteAndInitialization(t *testing.T) {
 			t.Fatal(r)
 		}
 	}
+	if r := request("GET", path, `"a,*,b"`); r.Code != 200 || r.Body.String() != string(data) {
+		t.Fatal(r)
+	}
+	if r := request("GET", path, `"a,*,b", W/`+tag); r.Code != 304 {
+		t.Fatal(r)
+	}
 	head := request("HEAD", path, "")
 	if head.Code != 200 || head.Body.Len() != 0 || head.Header().Get("Content-Length") != get.Header().Get("Content-Length") || head.Header().Get("Content-Type") != snapshotContentType {
 		t.Fatal(head)
@@ -221,5 +227,22 @@ func TestSnapshotInvalidValues(t *testing.T) {
 		if _, err := decodeSnapshot([]byte(invalid)); err == nil {
 			t.Errorf("accepted %s", replacement)
 		}
+	}
+}
+
+func TestSnapshotKeysAreCaseSensitive(t *testing.T) {
+	v := Video{ID: "ok", ChannelID: "ch", Status: StatusLive, Tags: []string{}}
+	data, err := json.Marshal(Snapshot{1, time.Now().UTC(), []Video{v}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	withExtra := strings.Replace(string(data), `"videoId":"ok"`, `"videoId":"ok","VideoID":"other","ViewCount":123`, 1)
+	doc, err := decodeSnapshot([]byte(withExtra))
+	if err != nil || doc.Videos[0].ID != "ok" || doc.Videos[0].ViewCount != nil {
+		t.Fatalf("unknown fields affected row: %+v %v", doc, err)
+	}
+	onlyAlias := strings.Replace(string(data), `"videoId"`, `"VideoID"`, 1)
+	if _, err := decodeSnapshot([]byte(onlyAlias)); err == nil {
+		t.Fatal("accepted alias in place of required key")
 	}
 }
