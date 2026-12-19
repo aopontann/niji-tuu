@@ -232,7 +232,7 @@ YouTube側の反映、処理キュー、キャッシュによって更新が遅�
 
 ## 6. 実践スクリプト・クエリ集
 
-シェル実行が可能なAIエージェント環境（Muse、Claude Code、Antigravity 等）では、`jq` が未インストールの環境でも使える **Python 3.11以降（標準ライブラリのみ）** の利用を推奨します。
+シェル実行が可能なAIエージェント環境（Muse、Claude Code、Antigravity 等）では、`jq` が未インストールの環境でも使える **Python 3.9以降（標準ライブラリのみ）** の利用を推奨します。
 
 ### ステップ1: JSONの取得（60秒キャッシュ対応）
 
@@ -249,6 +249,13 @@ URL = "https://storage.googleapis.com/niji-tuu-streams/v1/videos.json"
 CACHE = Path.home() / ".cache/niji-tuu/videos.json"
 CACHE.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
 
+def parse_utc(s):
+    if not s:
+        return None
+    # Python 3.9 / 3.10 でも読めるよう、小数秒を6桁にそろえる
+    base, _, fraction = s.removesuffix("Z").partition(".")
+    return datetime.fromisoformat(f"{base}.{fraction[:6]:0<6}+00:00")
+
 if not CACHE.exists() or time.time() - CACHE.stat().st_mtime >= 60:
     with urllib.request.urlopen(URL, timeout=15) as res:
         body = res.read()
@@ -257,7 +264,7 @@ if not CACHE.exists() or time.time() - CACHE.stat().st_mtime >= 60:
         raise ValueError("想定外のスキーマです")
     if CACHE.exists():
         previous = json.loads(CACHE.read_bytes())
-        if datetime.fromisoformat(data["generatedAt"]) < datetime.fromisoformat(previous["generatedAt"]):
+        if parse_utc(data["generatedAt"]) < parse_utc(previous["generatedAt"]):
             raise ValueError("保存済みのデータより古い応答です")
     with NamedTemporaryFile(dir=CACHE.parent, delete=False) as f:
         f.write(body)
@@ -279,7 +286,9 @@ JST = timezone(timedelta(hours=9))
 def parse_utc(s):
     if not s:
         return None
-    return datetime.fromisoformat(s)
+    # Python 3.9 / 3.10 でも読めるよう、小数秒を6桁にそろえる
+    base, _, fraction = s.removesuffix("Z").partition(".")
+    return datetime.fromisoformat(f"{base}.{fraction[:6]:0<6}+00:00")
 
 def fmt_jst(s, fmt="%m/%d %H:%M"):
     dt = parse_utc(s)
@@ -314,7 +323,9 @@ JST = timezone(timedelta(hours=9))
 def parse_utc(s):
     if not s:
         return None
-    return datetime.fromisoformat(s)
+    # Python 3.9 / 3.10 でも読めるよう、小数秒を6桁にそろえる
+    base, _, fraction = s.removesuffix("Z").partition(".")
+    return datetime.fromisoformat(f"{base}.{fraction[:6]:0<6}+00:00")
 
 with open(Path.home() / ".cache/niji-tuu/videos.json", encoding="utf-8") as f:
     data = json.load(f)
@@ -352,11 +363,16 @@ from datetime import datetime, timezone, timedelta
 keyword = sys.argv[1].lower()
 JST = timezone(timedelta(hours=9))
 
-def fmt_jst(s):
+def parse_utc(s):
     if not s:
-        return "-"
-    dt = datetime.fromisoformat(s)
-    return dt.astimezone(JST).strftime("%m/%d %H:%M")
+        return None
+    # Python 3.9 / 3.10 でも読めるよう、小数秒を6桁にそろえる
+    base, _, fraction = s.removesuffix("Z").partition(".")
+    return datetime.fromisoformat(f"{base}.{fraction[:6]:0<6}+00:00")
+
+def fmt_jst(s):
+    dt = parse_utc(s)
+    return dt.astimezone(JST).strftime("%m/%d %H:%M") if dt else "-"
 
 def fmt_dur(sec):
     if sec is None:
@@ -385,7 +401,7 @@ for v in hits:
     if st == "live":
         when = f"配信中 ({fmt_jst(v['actualStartAt'])}〜 / 同接:{cv})"
     elif st == "upcoming":
-        label = "予定時刻経過・開始未確認" if datetime.fromisoformat(v["scheduledStartAt"]) < now else "配信予定"
+        label = "予定時刻経過・開始未確認" if parse_utc(v["scheduledStartAt"]) < now else "配信予定"
         when = f"{label} ({fmt_jst(v['scheduledStartAt'])}〜)"
     elif st == "ended":
         label = "配信終了" if v["actualEndAt"] else "配信実施未確認"
@@ -467,7 +483,9 @@ JST = timezone(timedelta(hours=9))
 def parse_utc(s):
     if not s:
         return None
-    return datetime.fromisoformat(s)
+    # Python 3.9 / 3.10 でも読めるよう、小数秒を6桁にそろえる
+    base, _, fraction = s.removesuffix("Z").partition(".")
+    return datetime.fromisoformat(f"{base}.{fraction[:6]:0<6}+00:00")
 
 def fmt_jst(s, fmt="%H:%M"):
     dt = parse_utc(s)
@@ -596,7 +614,9 @@ NOTIFY_ON_ENDED = False  # 配信終了(live→ended)も通知したい場合は
 def parse_utc(s):
     if not s:
         return None
-    return datetime.fromisoformat(s)
+    # Python 3.9 / 3.10 でも読めるよう、小数秒を6桁にそろえる
+    base, _, fraction = s.removesuffix("Z").partition(".")
+    return datetime.fromisoformat(f"{base}.{fraction[:6]:0<6}+00:00")
 
 def fmt_jst(s):
     dt = parse_utc(s)
