@@ -203,15 +203,27 @@ func (s *GCSStore) Update(ctx context.Context, mutate func(current []Video) (nex
 			cond    storage.Conditions
 		)
 
-		r, err := obj.NewReader(ctx)
+		attrs, err := obj.Attrs(ctx)
 		if err != nil {
 			if errors.Is(err, storage.ErrObjectNotExist) {
 				cond = storage.Conditions{DoesNotExist: true}
 			} else {
-				return fmt.Errorf("open gcs rss object for update: %w", err)
+				return fmt.Errorf("get gcs rss object attrs for update: %w", err)
 			}
 		} else {
-			gen := r.Attrs.Generation
+			gen := attrs.Generation
+			// Publicly cacheable object downloads can serve an older generation. Pin the exact immutable generation so the data and precondition cannot diverge.
+			r, err := obj.Generation(gen).NewReader(ctx)
+			if err != nil {
+				if errors.Is(err, storage.ErrObjectNotExist) || isPreconditionFailed(err) {
+					lastErr = err
+					if err := sleepWithBackoff(ctx, attempt); err != nil {
+						return err
+					}
+					continue
+				}
+				return fmt.Errorf("open gcs rss object for update: %w", err)
+			}
 			data, readErr := io.ReadAll(r)
 			closeErr := r.Close()
 			if readErr != nil {
