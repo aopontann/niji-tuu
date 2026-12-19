@@ -18,13 +18,8 @@ output "websub_callback_url" {
   value       = module.websub.callback_url
 }
 
-output "websub_rss_public_url" {
-  description = "Public GCS URL for rss.xml."
-  value       = "https://storage.googleapis.com/${module.websub.rss_bucket_name}/rss.xml"
-}
-
 output "websub_videos_public_url" {
-  description = "Planned public GCS URL for the v1 video snapshot."
+  description = "Public GCS URL for the v1 video snapshot."
   value       = "https://storage.googleapis.com/${module.websub.rss_bucket_name}/v1/videos.json"
 }
 

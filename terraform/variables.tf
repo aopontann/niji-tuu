@@ -31,7 +31,7 @@ variable "artifact_registry_repository_id" {
 }
 
 variable "rss_bucket_name" {
-  description = "Globally unique GCS bucket name for publishing rss.xml."
+  description = "Globally unique GCS bucket name for publishing the public video JSON snapshot."
   type        = string
 
   validation {
