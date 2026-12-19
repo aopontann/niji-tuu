@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -15,10 +16,11 @@ import (
 )
 
 type fakeYouTubeClient struct {
-	mu           sync.Mutex
-	videos       map[string]RawVideo
-	recentByChan map[string][]string
-	onFetchHook  func(videoIDs []string)
+	mu              sync.Mutex
+	videos          map[string]RawVideo
+	recentByChan    map[string][]string
+	recentErrByChan map[string]error
+	onFetchHook     func(videoIDs []string)
 }
 
 func (f *fakeYouTubeClient) FetchVideos(_ context.Context, videoIDs []string) ([]RawVideo, error) {
@@ -43,6 +45,9 @@ func (f *fakeYouTubeClient) FetchVideos(_ context.Context, videoIDs []string) ([
 func (f *fakeYouTubeClient) FetchRecentVideoIDs(_ context.Context, channelID string, _ int64) ([]string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if err := f.recentErrByChan[channelID]; err != nil {
+		return nil, err
+	}
 	return append([]string(nil), f.recentByChan[channelID]...), nil
 }
 
@@ -62,8 +67,9 @@ func newTestEnv(t *testing.T, now time.Time) (*Server, *fakeYouTubeClient, *File
 		func() time.Time { return now },
 	)
 	yt := &fakeYouTubeClient{
-		videos:       make(map[string]RawVideo),
-		recentByChan: make(map[string][]string),
+		videos:          make(map[string]RawVideo),
+		recentByChan:    make(map[string][]string),
+		recentErrByChan: make(map[string]error),
 	}
 	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusAccepted)
@@ -83,6 +89,7 @@ func newTestEnv(t *testing.T, now time.Time) (*Server, *fakeYouTubeClient, *File
 		store,
 		yt,
 		hub.Client(),
+		nil,
 		func() time.Time { return now },
 	)
 	return srv, yt, store, hub
@@ -187,7 +194,7 @@ func TestWebSubNotifySignatureAndConcurrentWrites(t *testing.T) {
 			req.Header.Set("X-Hub-Signature", signSHA256("webhook-secret", body))
 			rec := httptest.NewRecorder()
 			h.ServeHTTP(rec, req)
-			if rec.Code != http.StatusNoContent {
+			if rec.Code != http.StatusAccepted {
 				errCh <- fmt.Sprintf("vid %s returned status %d: %s", vid, rec.Code, rec.Body.String())
 			}
 		}(i)
@@ -217,10 +224,60 @@ func TestWebSubNotifySignatureAndConcurrentWrites(t *testing.T) {
 	}
 }
 
+func TestProcessNotificationDeleteUsesCurrentVideoState(t *testing.T) {
+	now := time.Date(2026, 5, 10, 12, 0, 0, 0, JST)
+	srv, yt, store, _ := newTestEnv(t, now)
+
+	err := store.Update(context.Background(), func(_ []Video) ([]Video, bool, error) {
+		return []Video{{
+			ID:          "v-gone",
+			ChannelID:   "UCchan1",
+			ChannelName: "Channel One",
+			Title:       "Deleted Video",
+			Status:      StatusVideo,
+			PublishedAt: now.Add(-time.Hour),
+			URL:         "https://www.youtube.com/watch?v=v-gone",
+		}}, true, nil
+	})
+	if err != nil {
+		t.Fatalf("seed store failed: %v", err)
+	}
+	yt.videos["v-republished"] = RawVideo{
+		ID:            "v-republished",
+		ChannelID:     "UCchan1",
+		Title:         "Republished Video",
+		PrivacyStatus: "public",
+		Duration:      "PT10M",
+		PublishedAt:   now.Add(-time.Minute),
+	}
+
+	if err := srv.processNotification(context.Background(), nil, []string{"v-republished", "v-gone"}); err != nil {
+		t.Fatalf("processNotification failed: %v", err)
+	}
+
+	data, err := store.Read(context.Background())
+	if err != nil {
+		t.Fatalf("Read failed: %v", err)
+	}
+	videos, err := UnmarshalRSS(data)
+	if err != nil {
+		t.Fatalf("UnmarshalRSS failed: %v", err)
+	}
+	byID := make(map[string]Video, len(videos))
+	for _, video := range videos {
+		byID[video.ID] = video
+	}
+	if _, ok := byID["v-republished"]; !ok {
+		t.Fatal("republished public video should be kept")
+	}
+	if _, ok := byID["v-gone"]; ok {
+		t.Fatal("missing video should be deleted")
+	}
+}
+
 func TestRefreshTransitionsAndPreservesConcurrentAddition(t *testing.T) {
 	now := time.Date(2026, 5, 10, 12, 0, 0, 0, JST)
 	srv, yt, store, _ := newTestEnv(t, now)
-	h := srv.Handler()
 
 	// Seed store with upcoming, live, and soon-to-be-private videos.
 	err := store.Update(context.Background(), func(_ []Video) ([]Video, bool, error) {
@@ -307,18 +364,9 @@ func TestRefreshTransitionsAndPreservesConcurrentAddition(t *testing.T) {
 		})
 	}
 
-	req := httptest.NewRequest(http.MethodPost, "/refresh", nil)
-	req.Header.Set("Authorization", "Bearer admin-secret")
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("POST /refresh status=%d body=%s", rec.Code, rec.Body.String())
-	}
-
-	var resp refreshResponse
-	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
-		t.Fatalf("decode refresh response: %v", err)
+	resp, err := srv.runRefresh(context.Background())
+	if err != nil {
+		t.Fatalf("runRefresh failed: %v", err)
 	}
 	if resp.Refreshed != 3 || resp.Kept != 3 || resp.Removed != 1 {
 		t.Fatalf("unexpected refresh summary: %+v", resp)
@@ -351,9 +399,41 @@ func TestRefreshTransitionsAndPreservesConcurrentAddition(t *testing.T) {
 	}
 }
 
+func TestProcessBackfillReturnsErrorForFailedChannels(t *testing.T) {
+	now := time.Date(2026, 5, 10, 12, 0, 0, 0, JST)
+	srv, yt, store, _ := newTestEnv(t, now)
+
+	yt.recentByChan["UCchan1"] = []string{"bf1"}
+	yt.recentErrByChan["UCchan2"] = errors.New("temporary youtube error")
+	yt.videos["bf1"] = RawVideo{
+		ID:            "bf1",
+		ChannelID:     "UCchan1",
+		Title:         "Backfill Video",
+		PrivacyStatus: "public",
+		Duration:      "PT10M",
+		PublishedAt:   now.Add(-time.Hour),
+	}
+
+	if err := srv.processFeedTask(context.Background(), FeedTask{Kind: FeedTaskKindBackfill}); err == nil {
+		t.Fatal("backfill with a failed channel should return an error")
+	}
+
+	data, err := store.Read(context.Background())
+	if err != nil {
+		t.Fatalf("Read failed: %v", err)
+	}
+	videos, err := UnmarshalRSS(data)
+	if err != nil {
+		t.Fatalf("UnmarshalRSS failed: %v", err)
+	}
+	if len(videos) != 1 || videos[0].ID != "bf1" {
+		t.Fatalf("successful channel results should be preserved: %+v", videos)
+	}
+}
+
 func TestAdminAuthAndBackfillAndSubscribe(t *testing.T) {
 	now := time.Date(2026, 5, 10, 12, 0, 0, 0, JST)
-	srv, yt, _, _ := newTestEnv(t, now)
+	srv, yt, store, _ := newTestEnv(t, now)
 	h := srv.Handler()
 
 	// Auth rejection on all admin endpoints.
@@ -391,7 +471,7 @@ func TestAdminAuthAndBackfillAndSubscribe(t *testing.T) {
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 
-	if rec.Code != http.StatusOK {
+	if rec.Code != http.StatusAccepted {
 		t.Fatalf("POST /subscribe?backfill=true status=%d body=%s", rec.Code, rec.Body.String())
 	}
 
@@ -402,8 +482,8 @@ func TestAdminAuthAndBackfillAndSubscribe(t *testing.T) {
 	if subResp.Subscribe.Total != 2 || subResp.Subscribe.Succeeded != 2 {
 		t.Fatalf("unexpected subscribe report: %+v", subResp.Subscribe)
 	}
-	if subResp.Backfill == nil || subResp.Backfill.TotalManaged != 1 {
-		t.Fatalf("unexpected backfill report: %+v", subResp.Backfill)
+	if !subResp.BackfillQueued {
+		t.Fatalf("expected backfill to be queued: %+v", subResp)
 	}
 
 	// Direct POST /backfill should also succeed idempotently.
@@ -411,7 +491,19 @@ func TestAdminAuthAndBackfillAndSubscribe(t *testing.T) {
 	req2.Header.Set("Authorization", "Bearer admin-secret")
 	rec2 := httptest.NewRecorder()
 	h.ServeHTTP(rec2, req2)
-	if rec2.Code != http.StatusOK {
+	if rec2.Code != http.StatusAccepted {
 		t.Fatalf("POST /backfill status=%d body=%s", rec2.Code, rec2.Body.String())
+	}
+
+	data, err := store.Read(context.Background())
+	if err != nil {
+		t.Fatalf("Read failed: %v", err)
+	}
+	videos, err := UnmarshalRSS(data)
+	if err != nil {
+		t.Fatalf("UnmarshalRSS failed: %v", err)
+	}
+	if len(videos) != 1 || videos[0].ID != "bf1" {
+		t.Fatalf("unexpected backfilled videos: %+v", videos)
 	}
 }
