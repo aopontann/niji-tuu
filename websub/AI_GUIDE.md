@@ -49,11 +49,7 @@
 | short | 尺やハッシュタグから推定した短尺動画 | publishedAt が T の24時間前以降 |
 | video | その他の通常動画 | publishedAt が T の24時間前以降 |
 
-配列は次の順。同時刻または双方不明なら `videoId` の UTF-8 バイト昇順。
-
-1. live は `actualStartAt`（不明なら `publishedAt`）の新しい順。両方不明なら末尾。
-2. upcoming は `scheduledStartAt` の早い順。
-3. ended・short・video はまとめて保持判定に使った日時の新しい順。
+配列の位置を通知の優先順位や識別子として使わず、`videoId` で照合する。
 
 ## 通知の判断
 
