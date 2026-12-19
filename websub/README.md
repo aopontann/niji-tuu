@@ -13,7 +13,7 @@ YouTube の WebSub（PubSubHubbub）通知を受信し、配信中・配信予�
 
 ## 公開データと更新
 
-正規 URL は <https://storage.googleapis.com/niji-tuu-streams/v1/videos.json>。`description` は先頭最大500文字で、`tags` は公開しません。全キー、保持条件、通知予約例は [AI 活用ガイド](AI_FEED_GUIDE.md) を参照してください。
+正規 URL は <https://storage.googleapis.com/niji-tuu-streams/v1/videos.json>。`description` は先頭最大500文字で、`tags` は公開しません。全キー、保持条件、通知予約例は [AI 活用ガイド](AI_GUIDE.md) を参照してください。
 
 - 初回は管理者が `POST /backfill` で全登録チャンネルの uploads 先頭1ページ（各最大50件）を探索します。再探索時は既掲載 ID も照会します。チャンネル変更や通知漏れへの対応時に手動で実行してください。
 - `POST /refresh` は掲載 ID のみを照会します。WebSub は削除を含む通知対象 ID を再照会します。いずれも未初期化ならタスクが失敗し、Cloud Tasks が再試行します。RSS からの移行や復元は行いません。
