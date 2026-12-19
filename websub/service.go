@@ -114,7 +114,7 @@ func (s *Server) handleVideos(w http.ResponseWriter, r *http.Request) {
 		var doc Snapshot
 		var migrated bool
 		doc, err = decodeStoredSnapshot(result.data, &migrated)
-		if err == nil && migrated {
+		if err == nil {
 			result.data, err = json.Marshal(doc)
 		}
 	}

@@ -28,9 +28,9 @@ func decodeStoredSnapshot(data []byte, migrated *bool) (Snapshot, error) {
 	if !utf8.Valid(data) {
 		return doc, errors.New("snapshot is not UTF-8")
 	}
-	var root map[string]json.RawMessage
-	if err := json.Unmarshal(data, &root); err != nil {
-		return doc, err
+	root := objectFields(data)
+	if root == nil {
+		return doc, errors.New("invalid JSON object or duplicate key")
 	}
 	if err := json.Unmarshal(root["schemaVersion"], &doc.SchemaVersion); err != nil || doc.SchemaVersion != 1 {
 		return doc, errors.New("invalid schemaVersion")
@@ -81,9 +81,9 @@ func (tags *tagList) UnmarshalJSON(data []byte) error {
 }
 
 func decodeVideo(row []byte, v *Video, migrated *bool) error {
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(row, &fields); err != nil {
-		return err
+	fields := objectFields(row)
+	if fields == nil {
+		return errors.New("invalid JSON object or duplicate key")
 	}
 	// Decode exact keys individually. Struct decoding also accepts case
 	// variants, which would let unknown keys overwrite required fields.

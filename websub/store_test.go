@@ -276,3 +276,45 @@ func TestLegacySnapshotMigration(t *testing.T) {
 		t.Fatalf("migration: %+v", saved)
 	}
 }
+
+func TestSnapshotResponseValidatesStoredObjects(t *testing.T) {
+	now := time.Now().UTC()
+	srv, _, store, _ := newTestEnv(t, now)
+	seed(t, store, now, Video{ID: "live", Status: StatusLive})
+	obj, err := store.read(t.Context(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	valid := string(obj.data)
+	get := func(t *testing.T, data string) *httptest.ResponseRecorder {
+		t.Helper()
+		if err := os.WriteFile(store.path, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, httptest.NewRequest("GET", "/v1/videos.json", nil))
+		return rec
+	}
+	for name, data := range map[string]string{
+		"duplicate videos":          `{"schemaVersion":1,"generatedAt":"2026-01-01T00:00:00Z","videos":[{"tags":["old"]}],"videos":[]}`,
+		"duplicate description":     strings.Replace(valid, `"description":""`, `"description":"`+strings.Repeat("あ", 501)+`","description":""`, 1),
+		"escaped duplicate":         strings.Replace(valid, `"title":""`, `"title":"","titl\u0065":""`, 1),
+		"trailing object":           valid + "{}",
+		"missing closing delimiter": strings.TrimSuffix(valid, "}"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			rec := get(t, data)
+			if rec.Code != http.StatusServiceUnavailable || rec.Body.Len() != 0 {
+				t.Fatalf("unexpected response: status=%d bytes=%d", rec.Code, rec.Body.Len())
+			}
+		})
+	}
+	t.Run("unknown fields", func(t *testing.T) {
+		data := strings.Replace(valid, `"title":""`, `"TAGS":["old"],"title":""`, 1)
+		data = strings.Replace(data, `"videos":`, `"extra":true,"videos":`, 1)
+		rec := get(t, data)
+		if rec.Code != http.StatusOK || rec.Body.String() != valid {
+			t.Fatalf("unexpected response: %d %s", rec.Code, rec.Body)
+		}
+	})
+}
