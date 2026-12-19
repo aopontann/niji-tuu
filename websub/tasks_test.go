@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -106,7 +107,7 @@ func TestCloudTasksPublisherRejectsOversizedPayload(t *testing.T) {
 }
 
 func TestWebSubEnqueuesNotificationWithoutProcessing(t *testing.T) {
-	now := time.Date(2026, 5, 10, 12, 0, 0, 0, JST)
+	now := time.Date(2026, 5, 10, 12, 0, 0, 0, time.UTC)
 	srv, yt, store, _ := newTestEnv(t, now)
 	publisher := &recordingFeedTaskPublisher{}
 	srv.taskPublisher = publisher
@@ -137,21 +138,13 @@ func TestWebSubEnqueuesNotificationWithoutProcessing(t *testing.T) {
 		t.Fatalf("unexpected notification task: %+v", tasks[0])
 	}
 
-	data, err := store.Read(context.Background())
-	if err != nil {
-		t.Fatalf("Read failed: %v", err)
-	}
-	videos, err := UnmarshalRSS(data)
-	if err != nil {
-		t.Fatalf("UnmarshalRSS failed: %v", err)
-	}
-	if len(videos) != 0 {
-		t.Fatalf("endpoint processed the task synchronously: %+v", videos)
+	if _, err := store.read(context.Background(), ""); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("unexpected store state: %v", err)
 	}
 }
 
 func TestAdminEndpointsEnqueueFeedTasks(t *testing.T) {
-	now := time.Date(2026, 5, 10, 12, 0, 0, 0, JST)
+	now := time.Date(2026, 5, 10, 12, 0, 0, 0, time.UTC)
 
 	for _, tc := range []struct {
 		path string
@@ -180,7 +173,7 @@ func TestAdminEndpointsEnqueueFeedTasks(t *testing.T) {
 }
 
 func TestFeedTaskEndpointRejectsMissingOIDCToken(t *testing.T) {
-	now := time.Date(2026, 5, 10, 12, 0, 0, 0, JST)
+	now := time.Date(2026, 5, 10, 12, 0, 0, 0, time.UTC)
 	srv, _, _, _ := newTestEnv(t, now)
 
 	req := httptest.NewRequest(http.MethodPost, "/tasks/update", bytes.NewReader([]byte(`{"kind":"refresh"}`)))

@@ -9,9 +9,6 @@ import (
 	"time"
 )
 
-// JST is the Japan Standard Time location used for RSS timestamps and display.
-var JST = time.FixedZone("Asia/Tokyo", 9*60*60)
-
 // VideoStatus represents the lifecycle and format classification of a managed YouTube video.
 type VideoStatus string
 
@@ -37,24 +34,6 @@ func (s VideoStatus) SortPriority() int {
 	}
 }
 
-// JapaneseLabel returns the Japanese display label for a VideoStatus.
-func (s VideoStatus) JapaneseLabel() string {
-	switch s {
-	case StatusLive:
-		return "配信中"
-	case StatusUpcoming:
-		return "配信予定"
-	case StatusEnded:
-		return "配信終了"
-	case StatusVideo:
-		return "動画"
-	case StatusShort:
-		return "ショート"
-	default:
-		return string(s)
-	}
-}
-
 // Channel represents a subscribed YouTube channel loaded from channels.csv.
 type Channel struct {
 	ID   string
@@ -71,7 +50,6 @@ type RawVideo struct {
 	PrivacyStatus           string
 	LiveBroadcastContent    string
 	Duration                string
-	ThumbnailURL            string
 	Tags                    []string
 	PublishedAt             time.Time
 	HasLiveStreamingDetails bool
@@ -82,23 +60,22 @@ type RawVideo struct {
 	ConcurrentViewers       *uint64
 }
 
-// Video is a classified, filtered YouTube item managed in the RSS feed.
+// Video is the complete public v1 row. Nullable fields must still be emitted.
 type Video struct {
-	ID                 string
-	ChannelID          string
-	ChannelName        string
-	Title              string
-	Summary            string
-	Status             VideoStatus
-	PublishedAt        time.Time
-	ScheduledStartTime *time.Time
-	ActualStartTime    *time.Time
-	ActualEndTime      *time.Time
-	Duration           string
-	ThumbnailURL       string
-	URL                string
-	ViewCount          *uint64
-	ConcurrentViewers  *uint64
+	ID                 string      `json:"videoId"`
+	ChannelID          string      `json:"channelId"`
+	ChannelName        string      `json:"channelName"`
+	Title              string      `json:"title"`
+	Description        string      `json:"description"`
+	Tags               []string    `json:"tags"`
+	Status             VideoStatus `json:"status"`
+	PublishedAt        *time.Time  `json:"publishedAt"`
+	ScheduledStartTime *time.Time  `json:"scheduledStartAt"`
+	ActualStartTime    *time.Time  `json:"actualStartAt"`
+	ActualEndTime      *time.Time  `json:"actualEndAt"`
+	DurationSeconds    *int64      `json:"durationSeconds"`
+	ViewCount          *uint64     `json:"viewCount"`
+	ConcurrentViewers  *uint64     `json:"concurrentViewers"`
 }
 
 var (
@@ -155,20 +132,6 @@ func ParseISO8601Duration(raw string) (time.Duration, bool) {
 	return total, true
 }
 
-// TruncateRunes normalizes CRLF to LF, trims surrounding whitespace, and truncates to
-// maxRunes runes with a trailing "..." when the input exceeds maxRunes.
-func TruncateRunes(s string, maxRunes int) string {
-	normalized := strings.TrimSpace(strings.ReplaceAll(s, "\r\n", "\n"))
-	if maxRunes <= 0 {
-		return ""
-	}
-	runes := []rune(normalized)
-	if len(runes) <= maxRunes {
-		return normalized
-	}
-	return string(runes[:maxRunes]) + "..."
-}
-
 // IsShort classifies whether a non-livestream RawVideo is a YouTube Short.
 func IsShort(raw RawVideo) bool {
 	if raw.HasLiveStreamingDetails {
@@ -199,16 +162,14 @@ func hasShortsHashtag(s string) bool {
 }
 
 const (
-	pastRetentionWindow   = 24 * time.Hour
-	futureUpcomingWindow  = 30 * 24 * time.Hour
-	summaryMaxRuneLength  = 300
-	youtubeWatchURLPrefix = "https://www.youtube.com/watch?v="
+	pastRetentionWindow  = 24 * time.Hour
+	futureUpcomingWindow = 30 * 24 * time.Hour
 )
 
 // ClassifyAndFilter converts a RawVideo into a domain Video and decides whether it should
 // be kept in the feed at time now.
 func ClassifyAndFilter(raw RawVideo, channelName string, now time.Time) (Video, bool) {
-	if raw.ID == "" || raw.PrivacyStatus != "public" {
+	if raw.ID == "" || raw.ChannelID == "" || raw.PrivacyStatus != "public" {
 		return Video{}, false
 	}
 	if channelName == "" {
@@ -234,15 +195,19 @@ func ClassifyAndFilter(raw RawVideo, channelName string, now time.Time) (Video, 
 		ChannelID:          raw.ChannelID,
 		ChannelName:        channelName,
 		Title:              raw.Title,
-		Summary:            TruncateRunes(raw.Description, summaryMaxRuneLength),
+		Description:        raw.Description,
+		Tags:               append([]string{}, raw.Tags...),
 		Status:             status,
-		PublishedAt:        raw.PublishedAt,
-		ScheduledStartTime: cloneTimePtr(raw.ScheduledStartTime),
-		ActualStartTime:    cloneTimePtr(raw.ActualStartTime),
-		ActualEndTime:      cloneTimePtr(raw.ActualEndTime),
-		Duration:           raw.Duration,
-		ThumbnailURL:       raw.ThumbnailURL,
-		URL:                youtubeWatchURLPrefix + raw.ID,
+		PublishedAt:        utcTime(&raw.PublishedAt),
+		ScheduledStartTime: utcTime(raw.ScheduledStartTime),
+		ActualStartTime:    utcTime(raw.ActualStartTime),
+		ActualEndTime:      utcTime(raw.ActualEndTime),
+	}
+	if status != StatusLive && status != StatusUpcoming {
+		if d, ok := ParseISO8601Duration(raw.Duration); ok && d > 0 {
+			seconds := int64(d / time.Second)
+			v.DurationSeconds = &seconds
+		}
 	}
 	if status != StatusUpcoming {
 		v.ViewCount = cloneUint64Ptr(raw.ViewCount)
@@ -268,11 +233,9 @@ func ShouldKeep(v Video, now time.Time) bool {
 			return false
 		}
 		return !v.ScheduledStartTime.Before(cutoffPast) && !v.ScheduledStartTime.After(now.Add(futureUpcomingWindow))
-	case StatusEnded:
-		base := endedReferenceTime(v)
-		return !base.Before(cutoffPast)
-	case StatusVideo, StatusShort:
-		return !v.PublishedAt.Before(cutoffPast)
+	case StatusEnded, StatusVideo, StatusShort:
+		base := archiveReferenceTime(v)
+		return !base.IsZero() && !base.Before(cutoffPast)
 	default:
 		return false
 	}
@@ -318,31 +281,31 @@ func liveReferenceTime(v Video) time.Time {
 	if v.ActualStartTime != nil {
 		return *v.ActualStartTime
 	}
-	return v.PublishedAt
-}
-
-func endedReferenceTime(v Video) time.Time {
-	if v.ActualEndTime != nil {
-		return *v.ActualEndTime
-	}
-	if v.ActualStartTime != nil {
-		return *v.ActualStartTime
-	}
-	return v.PublishedAt
+	return publishedTime(v)
 }
 
 func archiveReferenceTime(v Video) time.Time {
 	if v.Status == StatusEnded {
-		return endedReferenceTime(v)
+		if v.ActualEndTime != nil {
+			return *v.ActualEndTime
+		}
+		return liveReferenceTime(v)
 	}
-	return v.PublishedAt
+	return publishedTime(v)
 }
 
-func cloneTimePtr(t *time.Time) *time.Time {
-	if t == nil {
+func publishedTime(v Video) time.Time {
+	if v.PublishedAt == nil {
+		return time.Time{}
+	}
+	return *v.PublishedAt
+}
+
+func utcTime(t *time.Time) *time.Time {
+	if t == nil || t.IsZero() {
 		return nil
 	}
-	cp := *t
+	cp := t.UTC()
 	return &cp
 }
 

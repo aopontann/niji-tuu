@@ -57,11 +57,11 @@ func main() {
 			os.Exit(1)
 		}
 		defer gcsClient.Close()
-		store = NewGCSStore(gcsClient, cfg.GCSBucket, cfg.GCSObject, cfg.GCSCacheControl, cfg.FeedMeta, time.Now)
-		slog.Info("configured gcs store", "bucket", cfg.GCSBucket, "object", cfg.GCSObject)
+		store = NewGCSStore(gcsClient, cfg.GCSBucket, cfg.GCSJSONObject)
+		slog.Info("configured gcs store", "bucket", cfg.GCSBucket, "object", cfg.GCSJSONObject)
 	default:
-		store = NewFileStore(cfg.RSSFilePath, cfg.FeedMeta, time.Now)
-		slog.Info("configured file store", "path", cfg.RSSFilePath)
+		store = NewFileStore(cfg.VideosFilePath)
+		slog.Info("configured file store", "path", cfg.VideosFilePath)
 	}
 
 	if cfg.TasksMode == "cloud_tasks" {
