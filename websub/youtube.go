@@ -41,6 +41,36 @@ func NewGoogleYouTubeClient(ctx context.Context, apiKey string) (*GoogleYouTubeC
 	return &GoogleYouTubeClient{client: client, baseURL: "https://www.googleapis.com/youtube/v3/"}, nil
 }
 
+var errPlaylistNotFound = errors.New("uploads playlist not found")
+
+// Only an unambiguous YouTube playlistNotFound is an empty discovery.
+// Bound the error body and never propagate its contents to task logs.
+func isPlaylistNotFound(body io.Reader) bool {
+	const maxErrorBytes = 64 << 10
+	data, err := io.ReadAll(io.LimitReader(body, maxErrorBytes+1))
+	if err != nil || len(data) > maxErrorBytes || !utf8.Valid(data) {
+		return false
+	}
+	var response struct {
+		Error struct {
+			Code   *int
+			Errors []struct{ Reason string }
+		}
+	}
+	if json.Unmarshal(data, &response) != nil || len(response.Error.Errors) == 0 {
+		return false
+	}
+	if code := response.Error.Code; code != nil && *code != http.StatusNotFound {
+		return false
+	}
+	for _, detail := range response.Error.Errors {
+		if detail.Reason != "playlistNotFound" {
+			return false
+		}
+	}
+	return true
+}
+
 func (c *GoogleYouTubeClient) list(ctx context.Context, resource string, q url.Values, dst any) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+resource+"?"+q.Encode(), nil)
 	if err != nil {
@@ -56,6 +86,9 @@ func (c *GoogleYouTubeClient) list(ctx context.Context, resource string, q url.V
 		return fmt.Errorf("youtube %s.list: %w", resource, err)
 	}
 	defer resp.Body.Close()
+	if resource == "playlistItems" && resp.StatusCode == http.StatusNotFound && isPlaylistNotFound(resp.Body) {
+		return errPlaylistNotFound
+	}
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("youtube %s.list: HTTP %d", resource, resp.StatusCode)
 	}
@@ -129,6 +162,9 @@ func (c *GoogleYouTubeClient) FetchRecentVideoIDs(ctx context.Context, channelID
 		Items []struct{ ContentDetails struct{ VideoID string } }
 	}
 	if err := c.list(ctx, "playlistItems", q, &resp); err != nil {
+		if errors.Is(err, errPlaylistNotFound) {
+			return []string{}, nil
+		}
 		return nil, err
 	}
 	if resp.Items == nil {

@@ -103,3 +103,87 @@ func TestMalformedTagsPreserveSnapshot(t *testing.T) {
 		})
 	}
 }
+
+const missingPlaylistResponse = `{"error":{"code":404,"errors":[{"reason":"playlistNotFound"}]}}`
+
+func TestBackfillRetainsChannelsWithoutUploads(t *testing.T) {
+	_, registered, err := LoadChannels("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, _, store, _ := newTestEnv(t, time.Now().UTC())
+	for id, name := range map[string]string{
+		"UCUI1qpjJSEbgzdlwmpdVmMw": "Twisty Amanozako",
+		"UCpzxZW5kghGnO5TmAFJQAVw": "Aster Arcadia",
+	} {
+		ch := registered[id]
+		if ch.Name != name {
+			t.Fatalf("missing registration for %s", name)
+		}
+		srv.channels = append(srv.channels, ch)
+		srv.channelsByID[id] = ch
+	}
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Query().Get("playlistId") {
+		case "UUUI1qpjJSEbgzdlwmpdVmMw", "UUpzxZW5kghGnO5TmAFJQAVw":
+			w.WriteHeader(http.StatusNotFound)
+			io.WriteString(w, missingPlaylistResponse)
+		case "UUchan1":
+			io.WriteString(w, `{"items":[{"contentDetails":{"videoId":"active"}}]}`)
+		case "UUchan2":
+			io.WriteString(w, `{"items":[]}`)
+		default:
+			if r.URL.Path != "/videos" || r.URL.Query().Get("id") != "active" {
+				t.Error("unexpected request")
+			}
+			io.WriteString(w, `{"items":[{"id":"active","status":{"privacyStatus":"public"},"snippet":{"channelId":"UCchan1","liveBroadcastContent":"live"}}]}`)
+		}
+	}))
+	defer api.Close()
+	srv.yt = &GoogleYouTubeClient{api.Client(), api.URL + "/"}
+	if err := srv.processFeedTask(t.Context(), FeedTask{Kind: FeedTaskKindBackfill}); err != nil {
+		t.Fatal(err)
+	}
+	doc := readDoc(t, store)
+	if len(doc.Videos) != 1 || doc.Videos[0].ID != "active" || len(srv.channelsByID) != 4 {
+		t.Fatal(doc)
+	}
+}
+
+func TestBackfillRejectsAmbiguousPlaylistErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+	}{
+		{"other", 404, `{"error":{"errors":[{"reason":"notFound"}]}}`},
+		{"missing", 404, `{"error":{"message":"playlistNotFound"}}`},
+		{"mixed", 404, `{"error":{"errors":[{"reason":"playlistNotFound"},{"reason":"quotaExceeded"}]}}`},
+		{"corrupt", 404, missingPlaylistResponse + "!"},
+		{"oversized", 404, missingPlaylistResponse + strings.Repeat(" ", 65537)},
+		{"quota", 403, `{"error":{"errors":[{"reason":"quotaExceeded"}]}}`},
+		{"wrong status", 500, missingPlaylistResponse},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/videos" || r.URL.Query().Get("playlistId") == "UUchan1" {
+					io.WriteString(w, `{"items":[]}`)
+					return
+				}
+				w.WriteHeader(tc.status)
+				io.WriteString(w, tc.body)
+			}))
+			defer api.Close()
+			now := time.Now().UTC()
+			srv, _, store, _ := newTestEnv(t, now)
+			seed(t, store, now, Video{ID: "v", Status: StatusLive})
+			srv.yt = &GoogleYouTubeClient{api.Client(), api.URL + "/"}
+			if err := srv.processFeedTask(t.Context(), FeedTask{Kind: FeedTaskKindBackfill}); err == nil {
+				t.Error("unexpected success")
+			}
+			if !readDoc(t, store).GeneratedAt.Equal(now) {
+				t.Error("overwrote previous snapshot")
+			}
+		})
+	}
+}

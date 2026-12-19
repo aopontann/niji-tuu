@@ -99,7 +99,7 @@
 
 GCS と Cloud Run は `application/json; charset=utf-8`、`Cache-Control: public, max-age=60` で配信する。Cloud Run はオブジェクトの世代を引用符で囲んだ ETag を返す。GCS は標準の ETag を返す。初版作成前は GCS が 404、Cloud Run が 503 を返す。
 
-WebSub の追加・更新・削除通知で対象 ID を再照会する。15分ごとの refresh で掲載中の ID を全件確認する。初期化と手動 backfill の探索範囲は各チャンネルの最新50件。通知漏れや保持期間への再入場で未掲載の ID は refresh では発見できない。YouTube、キュー、キャッシュ、取得間隔により反映は遅れることがある。取得の合間に終わった配信などの状態変化は復元できない。
+WebSub の追加・更新・削除通知で対象 ID を再照会する。15分ごとの refresh で掲載中の ID を全件確認する。初期化と手動 backfill の探索範囲は各チャンネルの最新50件。uploads が HTTP 404 かつ `playlistNotFound` のときは、チャンネル登録を維持したまま探索結果を0件とする。通知漏れや保持期間への再入場で未掲載の ID は refresh では発見できない。YouTube、キュー、キャッシュ、取得間隔により反映は遅れることがある。取得の合間に終わった配信などの状態変化は復元できない。
 
 ## エージェントの処理
 
