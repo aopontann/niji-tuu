@@ -111,7 +111,12 @@ func (s *Server) handleVideos(w http.ResponseWriter, r *http.Request) {
 	})
 	matched := matchesETag(header, result.etag)
 	if err == nil && !matched {
-		_, err = decodeSnapshot(result.data)
+		var doc Snapshot
+		var migrated bool
+		doc, err = decodeStoredSnapshot(result.data, &migrated)
+		if err == nil {
+			result.data, err = json.Marshal(doc)
+		}
 	}
 	if err != nil {
 		slog.Error("snapshot unavailable", "error", err)

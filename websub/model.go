@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 // VideoStatus represents the lifecycle and format classification of a managed YouTube video.
@@ -67,7 +69,6 @@ type Video struct {
 	ChannelName        string      `json:"channelName"`
 	Title              string      `json:"title"`
 	Description        string      `json:"description"`
-	Tags               []string    `json:"tags"`
 	Status             VideoStatus `json:"status"`
 	PublishedAt        *time.Time  `json:"publishedAt"`
 	ScheduledStartTime *time.Time  `json:"scheduledStartAt"`
@@ -166,6 +167,22 @@ const (
 	futureUpcomingWindow = 30 * 24 * time.Hour
 )
 
+func descriptionExcerpt(description string) string {
+	const maxRunes = 500
+	const minAtBreak = 400
+	if utf8.RuneCountInString(description) <= maxRunes {
+		return description
+	}
+	prefix := string([]rune(description)[:maxRunes])
+	if end := strings.LastIndexAny(prefix, "\r\n\u0085\u2028\u2029"); end >= 0 {
+		line := strings.TrimRightFunc(prefix[:end], unicode.IsSpace)
+		if utf8.RuneCountInString(line) >= minAtBreak {
+			return line
+		}
+	}
+	return strings.TrimRightFunc(prefix, unicode.IsSpace)
+}
+
 // ClassifyAndFilter converts a RawVideo into a domain Video and decides whether it should
 // be kept in the feed at time now.
 func ClassifyAndFilter(raw RawVideo, channelName string, now time.Time) (Video, bool) {
@@ -195,8 +212,7 @@ func ClassifyAndFilter(raw RawVideo, channelName string, now time.Time) (Video, 
 		ChannelID:          raw.ChannelID,
 		ChannelName:        channelName,
 		Title:              raw.Title,
-		Description:        raw.Description,
-		Tags:               append([]string{}, raw.Tags...),
+		Description:        descriptionExcerpt(raw.Description),
 		Status:             status,
 		PublishedAt:        utcTime(&raw.PublishedAt),
 		ScheduledStartTime: utcTime(raw.ScheduledStartTime),

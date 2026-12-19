@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
@@ -383,5 +384,38 @@ func TestDurationSecondsAndMissingTimes(t *testing.T) {
 		if !ok || v.DurationSeconds != nil || string(v.Status) != state {
 			t.Fatal(v)
 		}
+	}
+}
+
+func TestDescriptionExcerpt(t *testing.T) {
+	repeat := func(n int) string { return strings.Repeat("配", n) }
+	exact := repeat(497) + "𠮷 \n"
+	early := repeat(399) + "\n"
+	last := repeat(420) + "\n" + repeat(65)
+	for _, tc := range []struct{ name, input, want string }{
+		{"exact", exact, exact},
+		{"rune", repeat(499) + "𠮷続", repeat(499) + "𠮷"},
+		{"early break", early + repeat(101), early + repeat(100)},
+		{"below minimum after trimming", repeat(399) + " \n" + repeat(100), repeat(399) + " \n" + repeat(99)},
+		{"minimum", repeat(400) + "　\r\n\r\n" + repeat(100), repeat(400)},
+		{"paragraph", repeat(450) + "\u2029" + repeat(60), repeat(450)},
+		{"last break before URL", last + "\nhttps://example.org/watch?v=123", last},
+		{"trailing space", repeat(499) + "　続", repeat(499)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := descriptionExcerpt(tc.input); got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestShortClassificationBeforeExcerpt(t *testing.T) {
+	now := time.Now().UTC()
+	prefix := strings.Repeat("あ", 500)
+	raw := RawVideo{ID: "v", ChannelID: "ch", PrivacyStatus: "public", PublishedAt: now, Duration: "PT2M", Description: prefix + " #shorts"}
+	v, keep := ClassifyAndFilter(raw, "", now)
+	if !keep || v.Status != StatusShort || v.Description != prefix {
+		t.Fatalf("unexpected video: %+v", v)
 	}
 }

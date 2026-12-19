@@ -13,13 +13,14 @@ YouTube の WebSub（PubSubHubbub）通知を受信し、配信中・配信予�
 
 ## 公開データと更新
 
-正規 URL は <https://storage.googleapis.com/niji-tuu-streams/v1/videos.json>。全キー、保持条件、通知予約例は [AI 活用ガイド](AI_FEED_GUIDE.md) を参照してください。
+正規 URL は <https://storage.googleapis.com/niji-tuu-streams/v1/videos.json>。`description` は先頭最大500文字で、`tags` は公開しません。全キー、保持条件、通知予約例は [AI 活用ガイド](AI_FEED_GUIDE.md) を参照してください。
 
 - 初回は管理者が `POST /backfill` で全登録チャンネルの uploads 先頭1ページ（各最大50件）を探索します。再探索時は既掲載 ID も照会します。チャンネル変更や通知漏れへの対応時に手動で実行してください。
 - `POST /refresh` は掲載 ID のみを照会します。WebSub は削除を含む通知対象 ID を再照会します。いずれも未初期化ならタスクが失敗し、Cloud Tasks が再試行します。RSS からの移行や復元は行いません。
 - 取得 ID を重複排除して50件ずつ照会し、公開中の登録動画を保持条件で絞り込みます。uploads の探索で HTTP 404 かつ YouTube のエラー理由が `playlistNotFound` の場合だけ、チャンネル登録を維持して探索結果を0件とします。その他の 404、破損応答、タイムアウト、クォータ超過、途中バッチ失敗では全体の更新を中止し、前版を維持して再試行します。初回に探索 ID があるのに登録先の公開メタデータが全件欠ける場合も停止します。正常な空の一覧や全件期限外は `videos: []` として保存します。
-- GCS の最新メタデータから固定した世代を読み、全体検証後に世代条件付きで保存します。初回は未作成が条件です。競合時は対象選定と API 照会からやり直します（最大8試行）。変更のない通知は書き込みを省略し、refresh と backfill は成功ごとに生成日時を進めます。
-- Cloud Run は `application/json; charset=utf-8`、`public, max-age=60`、世代に基づく ETag を返します。`If-None-Match` 一致時は 304、未作成・読み取り失敗時は 503 と `no-store` を返します。ローカルの ETag は本文のハッシュです。
+- GCS の最新メタデータから固定した世代を読み、全体検証後に世代条件付きで保存します。初回は未作成が条件です。競合時は対象選定と API 照会からやり直します（最大8試行）。旧 v1 のタグと長い説明は次の更新時に自動移行します。移行後は変更のない通知で書き込みを省略し、refresh と backfill は成功ごとに生成日時を進めます。
+- **復旧時の注意**　旧版は `tags` を必須とするため、移行後は旧版へ単純にロールバックできません。新形式を読める版で復旧してください。旧形式へ戻すには、保存データの再変換または YouTube からの再取得が必要です。
+- Cloud Run は `application/json; charset=utf-8`、`public, max-age=60`、世代に `excerpt-` を付けた ETag を返します。`If-None-Match` 一致時は 304、未作成・読み取り失敗時は 503 と `no-store` を返します。ローカルの ETag は保存データのハッシュに同じ接頭辞を付けます。
 - 本番の 202 はキューへの受付です。ワーカーログの `feed task completed` を種別ごとに監視し、refresh の成功が30分途絶えたら警告してください。切替前に全件探索時間を測り、Cloud Run・HTTP サーバー・Cloud Tasks のタイムアウトを確認してください。
 
 ## チャンネル設定 (`channels.csv`)

@@ -21,7 +21,6 @@ func seed(t *testing.T, store *FileStore, now time.Time, videos ...Video) {
 	t.Helper()
 	for i := range videos {
 		videos[i].ChannelID = "UCchan1"
-		videos[i].Tags = []string{}
 	}
 	if err := updateSnapshot(t.Context(), store, true, func(Snapshot) (Snapshot, bool, error) {
 		return Snapshot{SchemaVersion: 1, GeneratedAt: now, Videos: videos}, true, nil
@@ -128,7 +127,7 @@ func TestSnapshotSchema(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const want = `{"schemaVersion":1,"generatedAt":"2026-01-01T00:00:00Z","videos":[{"videoId":"ok","channelId":"ch","channelName":"","title":"","description":"","tags":[],"status":"live","publishedAt":null,"scheduledStartAt":null,"actualStartAt":null,"actualEndAt":null,"durationSeconds":null,"viewCount":null,"concurrentViewers":null}]}`
+	const want = `{"schemaVersion":1,"generatedAt":"2026-01-01T00:00:00Z","videos":[{"videoId":"ok","channelId":"ch","channelName":"","title":"","description":"","status":"live","publishedAt":null,"scheduledStartAt":null,"actualStartAt":null,"actualEndAt":null,"durationSeconds":null,"viewCount":null,"concurrentViewers":null}]}`
 	if string(data) != want {
 		t.Fatal(string(data))
 	}
@@ -201,15 +200,15 @@ func TestGCSCreateRaceAndPinnedReads(t *testing.T) {
 	if err != nil || attempts != 2 || writes.Load() != 2 {
 		t.Fatal(err, attempts, writes.Load())
 	}
-	obj, err := store.read(t.Context(), `"42"`)
-	if err != nil || obj.etag != `"42"` || obj.data != nil || downloads.Load() != 1 {
+	obj, err := store.read(t.Context(), `"excerpt-42"`)
+	if err != nil || obj.etag != `"excerpt-42"` || obj.data != nil || downloads.Load() != 1 {
 		t.Fatal(obj, err, downloads.Load())
 	}
 }
 
 func TestSnapshotInvalidValues(t *testing.T) {
 	now := time.Now().UTC()
-	v := Video{ID: "ok", ChannelID: "ch", Status: StatusLive, Tags: []string{}}
+	v := Video{ID: "ok", ChannelID: "ch", Status: StatusLive}
 	valid, err := json.Marshal(Snapshot{1, now, []Video{v}})
 	if err != nil {
 		t.Fatal(err)
@@ -217,7 +216,7 @@ func TestSnapshotInvalidValues(t *testing.T) {
 	for key, replacement := range map[string]string{
 		`"schemaVersion":1`:      `"schemaVersion":2`,
 		`"title":""`:             `"title":null`,
-		`"tags":[]`:              `"tags":[null]`,
+		`"description":""`:       `"description":null`,
 		`"status":"live"`:        `"status":"other"`,
 		`"viewCount":null`:       `"viewCount":-1`,
 		`"publishedAt":null`:     `"publishedAt":"2026-01-01T00:00:00+09:00"`,
@@ -231,7 +230,7 @@ func TestSnapshotInvalidValues(t *testing.T) {
 }
 
 func TestSnapshotKeysAreCaseSensitive(t *testing.T) {
-	v := Video{ID: "ok", ChannelID: "ch", Status: StatusLive, Tags: []string{}}
+	v := Video{ID: "ok", ChannelID: "ch", Status: StatusLive}
 	data, err := json.Marshal(Snapshot{1, time.Now().UTC(), []Video{v}})
 	if err != nil {
 		t.Fatal(err)
@@ -245,4 +244,77 @@ func TestSnapshotKeysAreCaseSensitive(t *testing.T) {
 	if _, err := decodeSnapshot([]byte(onlyAlias)); err == nil {
 		t.Fatal("accepted alias in place of required key")
 	}
+}
+
+func TestLegacySnapshotMigration(t *testing.T) {
+	now := time.Now().UTC()
+	srv, _, store, _ := newTestEnv(t, now)
+	seed(t, store, now, Video{ID: "live", Status: StatusLive, ChannelName: "Channel One"})
+	obj, err := store.read(t.Context(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := strings.Repeat("あ", 480)
+	legacy := strings.Replace(string(obj.data), `"description":""`, `"tags":["old"],"description":"`+want+`\nhttps://example.org/long-url"`, 1)
+	if err := os.WriteFile(store.path, []byte(legacy), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest("GET", "/v1/videos.json", nil))
+	doc, err := decodeSnapshot(rec.Body.Bytes())
+	if err != nil || len(doc.Videos) != 1 || doc.Videos[0].Description != want {
+		t.Fatalf("legacy GET: %v %s", err, rec.Body)
+	}
+
+	// Even an unrelated notification with no public changes must migrate the stored row.
+	if err := srv.processFeedTask(t.Context(), NewNotificationFeedTask([]string{"missing"}, nil)); err != nil {
+		t.Fatal(err)
+	}
+	saved := readDoc(t, store)
+	if len(saved.Videos) != 1 || saved.Videos[0].Description != want {
+		t.Fatalf("migration: %+v", saved)
+	}
+}
+
+func TestSnapshotResponseValidatesStoredObjects(t *testing.T) {
+	now := time.Now().UTC()
+	srv, _, store, _ := newTestEnv(t, now)
+	seed(t, store, now, Video{ID: "live", Status: StatusLive})
+	obj, err := store.read(t.Context(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	valid := string(obj.data)
+	get := func(t *testing.T, data string) *httptest.ResponseRecorder {
+		t.Helper()
+		if err := os.WriteFile(store.path, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, httptest.NewRequest("GET", "/v1/videos.json", nil))
+		return rec
+	}
+	for name, data := range map[string]string{
+		"duplicate videos":          `{"schemaVersion":1,"generatedAt":"2026-01-01T00:00:00Z","videos":[{"tags":["old"]}],"videos":[]}`,
+		"duplicate description":     strings.Replace(valid, `"description":""`, `"description":"`+strings.Repeat("あ", 501)+`","description":""`, 1),
+		"escaped duplicate":         strings.Replace(valid, `"title":""`, `"title":"","titl\u0065":""`, 1),
+		"trailing object":           valid + "{}",
+		"missing closing delimiter": strings.TrimSuffix(valid, "}"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			rec := get(t, data)
+			if rec.Code != http.StatusServiceUnavailable || rec.Body.Len() != 0 {
+				t.Fatalf("unexpected response: status=%d bytes=%d", rec.Code, rec.Body.Len())
+			}
+		})
+	}
+	t.Run("unknown fields", func(t *testing.T) {
+		data := strings.Replace(valid, `"title":""`, `"TAGS":["old"],"title":""`, 1)
+		data = strings.Replace(data, `"videos":`, `"extra":true,"videos":`, 1)
+		rec := get(t, data)
+		if rec.Code != http.StatusOK || rec.Body.String() != valid {
+			t.Fatalf("unexpected response: %d %s", rec.Code, rec.Body)
+		}
+	})
 }
