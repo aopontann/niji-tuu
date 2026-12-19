@@ -115,6 +115,11 @@ resource "google_cloud_run_v2_service" "websub" {
       }
 
       env {
+        name  = "GCS_JSON_OBJECT"
+        value = "v1/videos.json"
+      }
+
+      env {
         name  = "WEBSUB_CALLBACK_URL"
         value = local.callback_url
       }
