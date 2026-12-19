@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -51,24 +52,57 @@ func isPlaylistNotFound(body io.Reader) bool {
 	if err != nil || len(data) > maxErrorBytes || !utf8.Valid(data) {
 		return false
 	}
-	var response struct {
-		Error struct {
-			Code   *int
-			Errors []struct{ Reason string }
+	if !json.Valid(data) {
+		return false
+	}
+	root := errorFields(data, "error")
+	failure := errorFields(root["error"], "code", "errors")
+	if raw, ok := failure["code"]; ok {
+		var code int
+		if json.Unmarshal(raw, &code) != nil || code != http.StatusNotFound {
+			return false
 		}
 	}
-	if json.Unmarshal(data, &response) != nil || len(response.Error.Errors) == 0 {
+	var details []json.RawMessage
+	if json.Unmarshal(failure["errors"], &details) != nil || len(details) == 0 {
 		return false
 	}
-	if code := response.Error.Code; code != nil && *code != http.StatusNotFound {
-		return false
-	}
-	for _, detail := range response.Error.Errors {
-		if detail.Reason != "playlistNotFound" {
+	for _, detail := range details {
+		fields := errorFields(detail, "reason")
+		var reason string
+		if json.Unmarshal(fields["reason"], &reason) != nil || reason != "playlistNotFound" {
 			return false
 		}
 	}
 	return true
+}
+
+// Read one validated JSON object token by token. Unmarshalling into a map
+// would lose duplicate keys, and struct decoding accepts case aliases.
+func errorFields(data []byte, known ...string) map[string]json.RawMessage {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	if token, err := decoder.Token(); err != nil || token != json.Delim('{') {
+		return nil
+	}
+	fields := make(map[string]json.RawMessage)
+	for decoder.More() {
+		token, err := decoder.Token()
+		key, ok := token.(string)
+		if err != nil || !ok || fields[key] != nil {
+			return nil
+		}
+		for _, name := range known {
+			if key != name && strings.EqualFold(key, name) {
+				return nil
+			}
+		}
+		var raw json.RawMessage
+		if decoder.Decode(&raw) != nil {
+			return nil
+		}
+		fields[key] = raw
+	}
+	return fields
 }
 
 func (c *GoogleYouTubeClient) list(ctx context.Context, resource string, q url.Values, dst any) error {
