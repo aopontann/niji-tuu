@@ -10,7 +10,10 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -42,7 +45,10 @@ func (f *fakeYouTubeClient) FetchVideos(_ context.Context, videoIDs []string) ([
 	return out, nil
 }
 
-func (f *fakeYouTubeClient) FetchRecentVideoIDs(_ context.Context, channelID string, _ int64) ([]string, error) {
+func (f *fakeYouTubeClient) FetchRecentVideoIDs(_ context.Context, channelID string, maxResults int64) ([]string, error) {
+	if maxResults != 50 {
+		return nil, errors.New("expected 50")
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if err := f.recentErrByChan[channelID]; err != nil {
@@ -61,11 +67,8 @@ func newTestEnv(t *testing.T, now time.Time) (*Server, *fakeYouTubeClient, *File
 		"UCchan1": channels[0],
 		"UCchan2": channels[1],
 	}
-	store := NewFileStore(
-		filepath.Join(t.TempDir(), "rss.xml"),
-		FeedMeta{Title: "Test RSS", Link: "https://example.com/", Description: "desc"},
-		func() time.Time { return now },
-	)
+	store := NewFileStore(filepath.Join(t.TempDir(), "nested", "videos.json"))
+	var tick atomic.Int64
 	yt := &fakeYouTubeClient{
 		videos:          make(map[string]RawVideo),
 		recentByChan:    make(map[string][]string),
@@ -90,7 +93,7 @@ func newTestEnv(t *testing.T, now time.Time) (*Server, *fakeYouTubeClient, *File
 		yt,
 		hub.Client(),
 		nil,
-		func() time.Time { return now },
+		func() time.Time { return now.Add(time.Duration(tick.Add(1))) },
 	)
 	return srv, yt, store, hub
 }
@@ -106,7 +109,7 @@ func atomEntryBody(videoID, channelID string) []byte {
 }
 
 func TestWebSubVerifyChallenge(t *testing.T) {
-	now := time.Date(2026, 5, 10, 12, 0, 0, 0, JST)
+	now := time.Date(2026, 5, 10, 12, 0, 0, 0, time.UTC)
 	srv, _, _, _ := newTestEnv(t, now)
 	h := srv.Handler()
 
@@ -153,7 +156,7 @@ func TestWebSubVerifyChallenge(t *testing.T) {
 }
 
 func TestWebSubNotifySignatureAndConcurrentWrites(t *testing.T) {
-	now := time.Date(2026, 5, 10, 12, 0, 0, 0, JST)
+	now := time.Date(2026, 5, 10, 12, 0, 0, 0, time.UTC)
 	srv, yt, _, _ := newTestEnv(t, now)
 	h := srv.Handler()
 
@@ -169,6 +172,9 @@ func TestWebSubNotifySignatureAndConcurrentWrites(t *testing.T) {
 		}
 	})
 
+	if err := srv.processFeedTask(t.Context(), FeedTask{Kind: FeedTaskKindBackfill}); err != nil {
+		t.Fatal(err)
+	}
 	const n = 15
 	for i := range n {
 		vid := fmt.Sprintf("vid-%02d", i)
@@ -205,43 +211,31 @@ func TestWebSubNotifySignatureAndConcurrentWrites(t *testing.T) {
 		t.Fatal(msg)
 	}
 
-	// Read back via GET /rss.xml
-	req := httptest.NewRequest(http.MethodGet, "/rss.xml", nil)
+	// Read back via GET /v1/videos.json
+	req := httptest.NewRequest(http.MethodGet, "/v1/videos.json", nil)
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
-		t.Fatalf("GET /rss.xml status=%d", rec.Code)
+		t.Fatalf("GET /v1/videos.json status=%d", rec.Code)
 	}
-	if ct := rec.Header().Get("Content-Type"); ct != "application/rss+xml; charset=utf-8" {
+	if ct := rec.Header().Get("Content-Type"); ct != "application/json; charset=utf-8" {
 		t.Fatalf("Content-Type = %q", ct)
 	}
-	videos, err := UnmarshalRSS(rec.Body.Bytes())
+	doc, err := decodeSnapshot(rec.Body.Bytes())
 	if err != nil {
-		t.Fatalf("UnmarshalRSS failed: %v", err)
+		t.Fatal(err)
 	}
+	videos := doc.Videos
 	if len(videos) != n {
 		t.Fatalf("got %d videos, want %d", len(videos), n)
 	}
 }
 
 func TestProcessNotificationDeleteUsesCurrentVideoState(t *testing.T) {
-	now := time.Date(2026, 5, 10, 12, 0, 0, 0, JST)
+	now := time.Date(2026, 5, 10, 12, 0, 0, 0, time.UTC)
 	srv, yt, store, _ := newTestEnv(t, now)
 
-	err := store.Update(context.Background(), func(_ []Video) ([]Video, bool, error) {
-		return []Video{{
-			ID:          "v-gone",
-			ChannelID:   "UCchan1",
-			ChannelName: "Channel One",
-			Title:       "Deleted Video",
-			Status:      StatusVideo,
-			PublishedAt: now.Add(-time.Hour),
-			URL:         "https://www.youtube.com/watch?v=v-gone",
-		}}, true, nil
-	})
-	if err != nil {
-		t.Fatalf("seed store failed: %v", err)
-	}
+	seed(t, store, now, Video{ID: "v-gone", Status: StatusVideo, PublishedAt: timePtr(now.Add(-time.Hour))})
 	yt.videos["v-republished"] = RawVideo{
 		ID:            "v-republished",
 		ChannelID:     "UCchan1",
@@ -251,18 +245,11 @@ func TestProcessNotificationDeleteUsesCurrentVideoState(t *testing.T) {
 		PublishedAt:   now.Add(-time.Minute),
 	}
 
-	if err := srv.processNotification(context.Background(), nil, []string{"v-republished", "v-gone"}); err != nil {
+	if err := srv.processFeedTask(t.Context(), NewNotificationFeedTask(nil, []string{"v-republished", "v-gone"})); err != nil {
 		t.Fatalf("processNotification failed: %v", err)
 	}
 
-	data, err := store.Read(context.Background())
-	if err != nil {
-		t.Fatalf("Read failed: %v", err)
-	}
-	videos, err := UnmarshalRSS(data)
-	if err != nil {
-		t.Fatalf("UnmarshalRSS failed: %v", err)
-	}
+	videos := readDoc(t, store).Videos
 	byID := make(map[string]Video, len(videos))
 	for _, video := range videos {
 		byID[video.ID] = video
@@ -276,47 +263,14 @@ func TestProcessNotificationDeleteUsesCurrentVideoState(t *testing.T) {
 }
 
 func TestRefreshTransitionsAndPreservesConcurrentAddition(t *testing.T) {
-	now := time.Date(2026, 5, 10, 12, 0, 0, 0, JST)
+	now := time.Date(2026, 5, 10, 12, 0, 0, 0, time.UTC)
 	srv, yt, store, _ := newTestEnv(t, now)
 
 	// Seed store with upcoming, live, and soon-to-be-private videos.
-	err := store.Update(context.Background(), func(_ []Video) ([]Video, bool, error) {
-		return []Video{
-			{
-				ID:                 "v-up",
-				ChannelID:          "UCchan1",
-				ChannelName:        "Channel One",
-				Title:              "Upcoming",
-				Status:             StatusUpcoming,
-				PublishedAt:        now.Add(-2 * time.Hour),
-				ScheduledStartTime: timePtr(now.Add(1 * time.Hour)),
-				URL:                "https://www.youtube.com/watch?v=v-up",
-			},
-			{
-				ID:              "v-live",
-				ChannelID:       "UCchan1",
-				ChannelName:     "Channel One",
-				Title:           "Live",
-				Status:          StatusLive,
-				PublishedAt:     now.Add(-3 * time.Hour),
-				ActualStartTime: timePtr(now.Add(-2 * time.Hour)),
-				URL:             "https://www.youtube.com/watch?v=v-live",
-			},
-			{
-				ID:          "v-priv",
-				ChannelID:   "UCchan1",
-				ChannelName: "Channel One",
-				Title:       "Going Private",
-				Status:      StatusVideo,
-				PublishedAt: now.Add(-1 * time.Hour),
-				URL:         "https://www.youtube.com/watch?v=v-priv",
-			},
-		}, true, nil
-	})
-	if err != nil {
-		t.Fatalf("seed store failed: %v", err)
-	}
-
+	seed(t, store, now,
+		Video{ID: "v-up", Status: StatusUpcoming, ScheduledStartTime: timePtr(now.Add(time.Hour))},
+		Video{ID: "v-live", Status: StatusLive},
+		Video{ID: "v-priv", Status: StatusVideo, PublishedAt: timePtr(now.Add(-time.Hour))})
 	// API returns: v-up transitioned to live, v-live transitioned to ended, v-priv became private.
 	yt.videos["v-up"] = RawVideo{
 		ID:                      "v-up",
@@ -348,39 +302,27 @@ func TestRefreshTransitionsAndPreservesConcurrentAddition(t *testing.T) {
 	}
 
 	// Simulate a brand-new video arriving via WebSub while FetchVideos is in flight.
-	yt.onFetchHook = func(_ []string) {
-		_ = store.Update(context.Background(), func(current []Video) ([]Video, bool, error) {
-			next := append([]Video(nil), current...)
-			next = append(next, Video{
-				ID:          "v-concurrent",
-				ChannelID:   "UCchan2",
-				ChannelName: "Channel Two",
-				Title:       "Just Arrived",
-				Status:      StatusVideo,
-				PublishedAt: now.Add(-1 * time.Minute),
-				URL:         "https://www.youtube.com/watch?v=v-concurrent",
-			})
-			return next, true, nil
-		})
+	calls := 0
+	yt.videos["v-concurrent"] = RawVideo{ID: "v-concurrent", ChannelID: "UCchan2", PrivacyStatus: "public", PublishedAt: now}
+	yt.onFetchHook = func(ids []string) {
+		calls++
+		if calls == 1 {
+			if len(ids) != 3 {
+				t.Fatalf("first targets: %v", ids)
+			}
+			current := readDoc(t, store)
+			seed(t, store, now.Add(time.Nanosecond), append(current.Videos, Video{ID: "v-concurrent", Status: StatusLive})...)
+		} else if !slices.Contains(ids, "v-concurrent") {
+			t.Fatalf("stale targets: %v", ids)
+		}
 	}
-
-	resp, err := srv.runRefresh(context.Background())
-	if err != nil {
-		t.Fatalf("runRefresh failed: %v", err)
+	if err := srv.processFeedTask(t.Context(), FeedTask{Kind: FeedTaskKindRefresh}); err != nil {
+		t.Fatal(err)
 	}
-	if resp.Refreshed != 3 || resp.Kept != 3 || resp.Removed != 1 {
-		t.Fatalf("unexpected refresh summary: %+v", resp)
+	if calls != 2 {
+		t.Fatalf("fetch calls=%d", calls)
 	}
-
-	data, err := store.Read(context.Background())
-	if err != nil {
-		t.Fatalf("Read failed: %v", err)
-	}
-	videos, err := UnmarshalRSS(data)
-	if err != nil {
-		t.Fatalf("UnmarshalRSS failed: %v", err)
-	}
-
+	videos := readDoc(t, store).Videos
 	byID := make(map[string]Video, len(videos))
 	for _, v := range videos {
 		byID[v.ID] = v
@@ -400,7 +342,7 @@ func TestRefreshTransitionsAndPreservesConcurrentAddition(t *testing.T) {
 }
 
 func TestProcessBackfillReturnsErrorForFailedChannels(t *testing.T) {
-	now := time.Date(2026, 5, 10, 12, 0, 0, 0, JST)
+	now := time.Date(2026, 5, 10, 12, 0, 0, 0, time.UTC)
 	srv, yt, store, _ := newTestEnv(t, now)
 
 	yt.recentByChan["UCchan1"] = []string{"bf1"}
@@ -418,21 +360,13 @@ func TestProcessBackfillReturnsErrorForFailedChannels(t *testing.T) {
 		t.Fatal("backfill with a failed channel should return an error")
 	}
 
-	data, err := store.Read(context.Background())
-	if err != nil {
-		t.Fatalf("Read failed: %v", err)
-	}
-	videos, err := UnmarshalRSS(data)
-	if err != nil {
-		t.Fatalf("UnmarshalRSS failed: %v", err)
-	}
-	if len(videos) != 1 || videos[0].ID != "bf1" {
-		t.Fatalf("successful channel results should be preserved: %+v", videos)
+	if _, err := store.read(t.Context(), ""); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("partial write: %v", err)
 	}
 }
 
 func TestAdminAuthAndBackfillAndSubscribe(t *testing.T) {
-	now := time.Date(2026, 5, 10, 12, 0, 0, 0, JST)
+	now := time.Date(2026, 5, 10, 12, 0, 0, 0, time.UTC)
 	srv, yt, store, _ := newTestEnv(t, now)
 	h := srv.Handler()
 
@@ -495,15 +429,61 @@ func TestAdminAuthAndBackfillAndSubscribe(t *testing.T) {
 		t.Fatalf("POST /backfill status=%d body=%s", rec2.Code, rec2.Body.String())
 	}
 
-	data, err := store.Read(context.Background())
-	if err != nil {
-		t.Fatalf("Read failed: %v", err)
-	}
-	videos, err := UnmarshalRSS(data)
-	if err != nil {
-		t.Fatalf("UnmarshalRSS failed: %v", err)
-	}
+	videos := readDoc(t, store).Videos
 	if len(videos) != 1 || videos[0].ID != "bf1" {
 		t.Fatalf("unexpected backfilled videos: %+v", videos)
+	}
+}
+
+func TestBackfillUnionAndNotificationChanges(t *testing.T) {
+	now := time.Now().UTC()
+	srv, yt, store, _ := newTestEnv(t, now)
+	seed(t, store, now, Video{ID: "long", Status: StatusLive}, Video{ID: "gone", Status: StatusLive})
+	yt.recentByChan["UCchan1"] = []string{"new", "new"}
+	yt.videos["long"] = RawVideo{ID: "long", ChannelID: "UCchan1", PrivacyStatus: "public", LiveBroadcastContent: "live"}
+	raw := RawVideo{ID: "new", ChannelID: "UCchan1", PrivacyStatus: "public", PublishedAt: now, Description: strings.Repeat("あ", 301), Tags: []string{"a", "b"}}
+	yt.videos["new"] = raw
+	yt.onFetchHook = func(ids []string) {
+		if !slices.Equal(ids, []string{"new", "long", "gone"}) {
+			t.Fatalf("backfill targets %q", ids)
+		}
+	}
+	if err := srv.processFeedTask(t.Context(), FeedTask{Kind: FeedTaskKindBackfill}); err != nil {
+		t.Fatal(err)
+	}
+	before := readDoc(t, store)
+	if len(before.Videos) != 2 || before.Videos[0].ID != "long" || before.Videos[1].ID != "new" {
+		t.Fatal(before)
+	}
+	yt.onFetchHook = func(ids []string) {
+		if !slices.Equal(ids, []string{"new"}) {
+			t.Fatalf("notification targets %q", ids)
+		}
+	}
+	notify := func() Snapshot {
+		t.Helper()
+		if err := srv.processFeedTask(t.Context(), NewNotificationFeedTask([]string{"new"}, []string{"new"})); err != nil {
+			t.Fatal(err)
+		}
+		return readDoc(t, store)
+	}
+	if !notify().GeneratedAt.Equal(before.GeneratedAt) {
+		t.Fatal("unchanged notification wrote snapshot")
+	}
+	for _, change := range []func(){
+		func() { raw.Description += "\r\n  https://example.org/  " },
+		func() { raw.Tags = []string{"b", "a"} },
+		func() { raw.ViewCount = new(uint64) },
+	} {
+		change()
+		yt.videos["new"] = raw
+		after := notify()
+		if !after.GeneratedAt.After(before.GeneratedAt) || after.Videos[1].Description != raw.Description || !slices.Equal(after.Videos[1].Tags, raw.Tags) {
+			t.Fatal(after)
+		}
+		before = after
+	}
+	if views := before.Videos[1].ViewCount; views == nil || *views != 0 {
+		t.Fatal("lost explicit zero")
 	}
 }

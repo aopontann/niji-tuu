@@ -1,7 +1,6 @@
 package main
 
 import (
-	"strings"
 	"testing"
 	"time"
 )
@@ -40,32 +39,6 @@ func TestParseISO8601Duration(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestTruncateRunes(t *testing.T) {
-	t.Run("normalizes CRLF and trims", func(t *testing.T) {
-		got := TruncateRunes("  hello\r\nworld  ", 20)
-		if got != "hello\nworld" {
-			t.Fatalf("got %q, want %q", got, "hello\nworld")
-		}
-	})
-
-	t.Run("exact boundary does not append ellipsis", func(t *testing.T) {
-		in := strings.Repeat("あ", 300)
-		got := TruncateRunes(in, 300)
-		if got != in {
-			t.Fatalf("length=%d, expected unchanged string", len([]rune(got)))
-		}
-	})
-
-	t.Run("over 300 runes truncates and appends ellipsis", func(t *testing.T) {
-		in := strings.Repeat("あ", 305)
-		got := TruncateRunes(in, 300)
-		want := strings.Repeat("あ", 300) + "..."
-		if got != want {
-			t.Fatalf("got rune len %d, want %d", len([]rune(got)), len([]rune(want)))
-		}
-	})
 }
 
 func TestIsShort(t *testing.T) {
@@ -141,7 +114,7 @@ func TestIsShort(t *testing.T) {
 }
 
 func TestClassifyAndFilter(t *testing.T) {
-	now := time.Date(2026, 5, 10, 12, 0, 0, 0, JST)
+	now := time.Date(2026, 5, 10, 12, 0, 0, 0, time.UTC)
 
 	t.Run("non-public videos are excluded", func(t *testing.T) {
 		for _, privacy := range []string{"private", "unlisted", ""} {
@@ -180,9 +153,7 @@ func TestClassifyAndFilter(t *testing.T) {
 		if v.ChannelName != "FallbackName" {
 			t.Fatalf("channelName = %q, want FallbackName", v.ChannelName)
 		}
-		if v.URL != "https://www.youtube.com/watch?v=live1" {
-			t.Fatalf("url = %q", v.URL)
-		}
+
 	})
 
 	t.Run("upcoming retention window -24h to +30d", func(t *testing.T) {
@@ -344,15 +315,18 @@ func TestClassifyAndFilter(t *testing.T) {
 }
 
 func TestSortVideos(t *testing.T) {
-	now := time.Date(2026, 5, 10, 12, 0, 0, 0, JST)
+	now := time.Date(2026, 5, 10, 12, 0, 0, 0, time.UTC)
 
 	videos := []Video{
-		{ID: "vid-old", Status: StatusVideo, PublishedAt: now.Add(-5 * time.Hour)},
-		{ID: "end-new", Status: StatusEnded, PublishedAt: now.Add(-10 * time.Hour), ActualEndTime: timePtr(now.Add(-1 * time.Hour))},
-		{ID: "short-mid", Status: StatusShort, PublishedAt: now.Add(-2 * time.Hour)},
+		{ID: "vid-old", Status: StatusVideo, PublishedAt: timePtr(now.Add(-5 * time.Hour))},
+		{ID: "end-new", Status: StatusEnded, PublishedAt: timePtr(now.Add(-10 * time.Hour)), ActualEndTime: timePtr(now.Add(-1 * time.Hour))},
+		{ID: "short-mid", Status: StatusShort, PublishedAt: timePtr(now.Add(-2 * time.Hour))},
 		{ID: "up-later", Status: StatusUpcoming, ScheduledStartTime: timePtr(now.Add(5 * time.Hour))},
 		{ID: "up-sooner-b", Status: StatusUpcoming, ScheduledStartTime: timePtr(now.Add(1 * time.Hour))},
 		{ID: "up-sooner-a", Status: StatusUpcoming, ScheduledStartTime: timePtr(now.Add(1 * time.Hour))},
+		{ID: "live-unknown-b", Status: StatusLive},
+		{ID: "live-unknown-a", Status: StatusLive},
+		{ID: "live-published", Status: StatusLive, PublishedAt: timePtr(now.Add(-time.Hour))},
 		{ID: "live-older", Status: StatusLive, ActualStartTime: timePtr(now.Add(-2 * time.Hour))},
 		{ID: "live-newer", Status: StatusLive, ActualStartTime: timePtr(now.Add(-10 * time.Minute))},
 	}
@@ -361,7 +335,10 @@ func TestSortVideos(t *testing.T) {
 
 	wantOrder := []string{
 		"live-newer",
+		"live-published",
 		"live-older",
+		"live-unknown-a",
+		"live-unknown-b",
 		"up-sooner-a",
 		"up-sooner-b",
 		"up-later",
@@ -376,6 +353,35 @@ func TestSortVideos(t *testing.T) {
 	for i, wantID := range wantOrder {
 		if videos[i].ID != wantID {
 			t.Errorf("index %d: got %q, want %q", i, videos[i].ID, wantID)
+		}
+	}
+}
+
+func TestDurationSecondsAndMissingTimes(t *testing.T) {
+	now := time.Now()
+	raw := RawVideo{ID: "v", ChannelID: "ch", PrivacyStatus: "public", Duration: "PT1H2M3S"}
+	if _, keep := ClassifyAndFilter(raw, "", now); keep {
+		t.Fatal("undated video retained")
+	}
+	raw.PublishedAt = now
+	v, ok := ClassifyAndFilter(raw, "", now)
+	if !ok || v.DurationSeconds == nil || *v.DurationSeconds != 3723 {
+		t.Fatal(v)
+	}
+	for _, d := range []string{"PT0S", "P0D", "", "bad", "PT9999999999999H"} {
+		raw.Duration = d
+		v, ok = ClassifyAndFilter(raw, "", now)
+		if !ok || v.DurationSeconds != nil || v.Status != StatusVideo {
+			t.Fatal(d, v)
+		}
+	}
+	raw.Duration = "PT45S"
+	raw.ScheduledStartTime = &now
+	for _, state := range []string{"live", "upcoming"} {
+		raw.LiveBroadcastContent = state
+		v, ok = ClassifyAndFilter(raw, "", now)
+		if !ok || v.DurationSeconds != nil || string(v.Status) != state {
+			t.Fatal(v)
 		}
 	}
 }

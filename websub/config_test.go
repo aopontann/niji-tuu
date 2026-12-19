@@ -52,3 +52,31 @@ func TestLoadConfigCloudTasksValidation(t *testing.T) {
 		t.Fatalf("unexpected tasks config: %+v", cfg)
 	}
 }
+
+func TestLoadConfigJSONStorage(t *testing.T) {
+	t.Setenv("YOUTUBE_API_KEY", "test")
+	t.Setenv("ADMIN_TOKEN", "test")
+	t.Setenv("STORAGE_MODE", "gcs")
+	t.Setenv("GCS_BUCKET", "bucket")
+	t.Setenv("GCS_OBJECT", "v1/videos.json")
+	for _, path := range []string{"", "rss.xml", "v2/videos.json"} {
+		t.Setenv("GCS_JSON_OBJECT", path)
+		if _, err := LoadConfig(); err == nil {
+			t.Errorf("accepted %q", path)
+		}
+	}
+	t.Setenv("GCS_JSON_OBJECT", "v1/videos.json")
+	if _, err := LoadConfig(); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("STORAGE_MODE", "file")
+	t.Setenv("VIDEOS_FILE_PATH", "test.json")
+	t.Setenv("K_SERVICE", "")
+	if cfg, err := LoadConfig(); err != nil || cfg.VideosFilePath != "test.json" {
+		t.Fatal(err)
+	}
+	t.Setenv("K_SERVICE", "production")
+	if _, err := LoadConfig(); err == nil {
+		t.Fatal("file mode on Cloud Run")
+	}
+}

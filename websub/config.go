@@ -17,9 +17,8 @@ type Config struct {
 	YouTubeAPIKey            string
 	StorageMode              string
 	GCSBucket                string
-	GCSObject                string
-	GCSCacheControl          string
-	RSSFilePath              string
+	GCSJSONObject            string
+	VideosFilePath           string
 	WebSubCallbackURL        string
 	WebSubSecret             string
 	WebSubHubURL             string
@@ -32,7 +31,6 @@ type Config struct {
 	TasksWorkerURL           string
 	TasksOIDCAudience        string
 	TasksServiceAccountEmail string
-	FeedMeta                 FeedMeta
 }
 
 // LoadConfig parses and validates environment variables into Config.
@@ -62,9 +60,8 @@ func LoadConfig() (Config, error) {
 		YouTubeAPIKey:            strings.TrimSpace(os.Getenv("YOUTUBE_API_KEY")),
 		StorageMode:              storageMode,
 		GCSBucket:                gcsBucket,
-		GCSObject:                envOrDefault("GCS_OBJECT", "rss.xml"),
-		GCSCacheControl:          envOrDefault("GCS_CACHE_CONTROL", defaultGCSCacheControl),
-		RSSFilePath:              envOrDefault("RSS_FILE_PATH", "rss.xml"),
+		GCSJSONObject:            os.Getenv("GCS_JSON_OBJECT"),
+		VideosFilePath:           envOrDefault("VIDEOS_FILE_PATH", "videos.json"),
 		WebSubCallbackURL:        strings.TrimSpace(os.Getenv("WEBSUB_CALLBACK_URL")),
 		WebSubSecret:             strings.TrimSpace(os.Getenv("WEBSUB_SECRET")),
 		WebSubHubURL:             envOrDefault("WEBSUB_HUB_URL", DefaultHubURL),
@@ -77,11 +74,6 @@ func LoadConfig() (Config, error) {
 		TasksWorkerURL:           strings.TrimSpace(os.Getenv("TASKS_WORKER_URL")),
 		TasksOIDCAudience:        strings.TrimSpace(os.Getenv("TASKS_OIDC_AUDIENCE")),
 		TasksServiceAccountEmail: strings.TrimSpace(os.Getenv("TASKS_SERVICE_ACCOUNT")),
-		FeedMeta: FeedMeta{
-			Title:       envOrDefault("FEED_TITLE", "YouTube WebSub Feed"),
-			Link:        envOrDefault("FEED_LINK", "https://www.youtube.com/"),
-			Description: envOrDefault("FEED_DESCRIPTION", "YouTube live streams, videos, and shorts managed via WebSub"),
-		},
 	}
 
 	if cfg.YouTubeAPIKey == "" {
@@ -92,7 +84,13 @@ func LoadConfig() (Config, error) {
 	}
 	switch cfg.StorageMode {
 	case "file":
+		if os.Getenv("K_SERVICE") != "" {
+			return Config{}, errors.New("Cloud Run requires GCS storage")
+		}
 	case "gcs":
+		if cfg.GCSJSONObject != "v1/videos.json" {
+			return Config{}, errors.New("GCS_JSON_OBJECT must be v1/videos.json")
+		}
 		if cfg.GCSBucket == "" {
 			return Config{}, errors.New("GCS_BUCKET is required when STORAGE_MODE=gcs")
 		}

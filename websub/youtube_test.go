@@ -1,0 +1,84 @@
+package main
+
+import (
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestYouTubePartialResponse(t *testing.T) {
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		if q.Get("key") != "test" {
+			t.Error("missing API key")
+		}
+		if r.URL.Path == "/playlistItems" {
+			if q.Get("maxResults") != "50" || q.Get("playlistId") != "UU123" {
+				t.Error("wrong discovery query")
+			}
+			io.WriteString(w, `{"nextPageToken":"unused","items":[{"contentDetails":{"videoId":"a"}}]}`)
+			return
+		}
+		if q.Get("id") != "a,b,c" || q.Get("part") != "snippet,contentDetails,liveStreamingDetails,statistics,status" {
+			t.Error("wrong video query")
+		}
+		io.WriteString(w, `{"items":[
+ {"id":"a","status":{"privacyStatus":"public"},"snippet":{"channelId":"UC123","liveBroadcastContent":"live","publishedAt":"2026-01-01T09:00:00+09:00"},"liveStreamingDetails":{"concurrentViewers":"0"},"statistics":{"viewCount":"0"}},
+ {"id":"b","status":{"privacyStatus":"public"},"snippet":{"channelId":"UC123","publishedAt":"bad"},"liveStreamingDetails":{},"statistics":{}},
+ {"id":"c","status":{"privacyStatus":"public"},"snippet":{"channelId":"UC123"},"liveStreamingDetails":{"concurrentViewers":"-1"},"statistics":{"viewCount":"18446744073709551616"}}
+ ]}`)
+	}))
+	defer api.Close()
+	client, err := NewGoogleYouTubeClient(t.Context(), "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.baseURL = api.URL + "/"
+	ids, err := client.FetchRecentVideoIDs(t.Context(), "UC123", 0)
+	if err != nil || len(ids) != 1 || ids[0] != "a" {
+		t.Fatal(ids, err)
+	}
+	rows, err := client.FetchVideos(t.Context(), []string{"a", "a", "b", "c"})
+	if err != nil || len(rows) != 3 {
+		t.Fatal(rows, err)
+	}
+	a := rows[0]
+	if a.PublishedAt.Format(time.RFC3339) != "2026-01-01T00:00:00Z" || a.ViewCount == nil || *a.ViewCount != 0 || a.ConcurrentViewers == nil || *a.ConcurrentViewers != 0 {
+		t.Fatal(a)
+	}
+	for _, v := range rows[1:] {
+		if v.ViewCount != nil || v.ConcurrentViewers != nil || !v.PublishedAt.IsZero() {
+			t.Fatal(v)
+		}
+	}
+}
+
+func TestYouTubeRejectsPartialResults(t *testing.T) {
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/playlistItems" {
+			w.WriteHeader(404)
+			return
+		}
+		if len(strings.Split(r.URL.Query().Get("id"), ",")) == 50 {
+			io.WriteString(w, `{"items":[{"id":"0","status":{"privacyStatus":"public"},"snippet":{"channelId":"UC"}}]}`)
+			return
+		}
+		io.WriteString(w, `{}`)
+	}))
+	defer api.Close()
+	client := GoogleYouTubeClient{api.Client(), api.URL + "/"}
+	if _, err := client.FetchRecentVideoIDs(t.Context(), "UC123", 50); err == nil {
+		t.Fatal("ignored uploads 404")
+	}
+	var ids []string
+	for i := range 51 {
+		ids = append(ids, fmt.Sprint(i))
+	}
+	if rows, err := client.FetchVideos(t.Context(), ids); err == nil || rows != nil {
+		t.Fatal("published partial batch")
+	}
+}

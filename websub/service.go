@@ -4,10 +4,13 @@ import (
 	"context"
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
+	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -15,7 +18,7 @@ import (
 
 const (
 	maxWebSubBodyBytes  = 5 << 20 // 5 MiB
-	backfillMaxResults  = 15
+	backfillMaxResults  = 50
 	backfillWorkerCount = 10
 )
 
@@ -30,7 +33,7 @@ type ServerConfig struct {
 	TasksServiceAccountEmail string
 }
 
-// Server handles WebSub callbacks, RSS serving, and admin maintenance endpoints.
+// Server handles WebSub callbacks, snapshot serving, and admin maintenance endpoints.
 type Server struct {
 	cfg           ServerConfig
 	channels      []Channel
@@ -82,7 +85,7 @@ func NewServer(
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.handleHealthz)
-	mux.HandleFunc("GET /rss.xml", s.handleRSS)
+	mux.HandleFunc("GET /v1/videos.json", s.handleVideos)
 	mux.HandleFunc("GET /websub", s.handleWebSubVerify)
 	mux.HandleFunc("POST /websub", s.handleWebSubNotify)
 	mux.HandleFunc("POST /refresh", s.requireAdmin(s.handleRefresh))
@@ -98,16 +101,35 @@ func (s *Server) handleHealthz(w http.ResponseWriter, _ *http.Request) {
 	_, _ = w.Write([]byte("ok\n"))
 }
 
-func (s *Server) handleRSS(w http.ResponseWriter, r *http.Request) {
-	data, err := s.store.Read(r.Context())
+func (s *Server) handleVideos(w http.ResponseWriter, r *http.Request) {
+	var result object
+	header := strings.Join(r.Header.Values("If-None-Match"), ",")
+	err := retry(r.Context(), func() error {
+		var err error
+		result, err = s.store.read(r.Context(), header)
+		return err
+	})
+	matched := matchesETag(header, result.etag)
+	if err == nil && !matched {
+		_, err = decodeSnapshot(result.data)
+	}
 	if err != nil {
-		slog.Error("failed to read rss feed", "error", err)
-		http.Error(w, "failed to read feed", http.StatusInternalServerError)
+		slog.Error("snapshot unavailable", "error", err)
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(http.StatusServiceUnavailable)
 		return
 	}
-	w.Header().Set("Content-Type", "application/rss+xml; charset=utf-8")
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(data)
+	w.Header().Set("Content-Type", snapshotContentType)
+	w.Header().Set("Cache-Control", snapshotCacheControl)
+	w.Header().Set("ETag", result.etag)
+	if matched {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	w.Header().Set("Content-Length", strconv.Itoa(len(result.data)))
+	if r.Method != http.MethodHead {
+		_, _ = w.Write(result.data)
+	}
 }
 
 func (s *Server) handleWebSubVerify(w http.ResponseWriter, r *http.Request) {
@@ -197,65 +219,6 @@ func (s *Server) handleWebSubNotify(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusAccepted)
 }
 
-func (s *Server) processNotification(ctx context.Context, upsertIDs, deletedVideoIDs []string) error {
-	affectedIDs := dedupeNonEmpty(append(append([]string{}, upsertIDs...), deletedVideoIDs...))
-	fetchedByID := make(map[string]RawVideo, len(affectedIDs))
-	if len(affectedIDs) > 0 {
-		raws, err := s.yt.FetchVideos(ctx, affectedIDs)
-		if err != nil {
-			return fmt.Errorf("fetch notified videos: %w", err)
-		}
-		for _, raw := range raws {
-			fetchedByID[raw.ID] = raw
-		}
-	}
-
-	now := s.now()
-	err := s.store.Update(ctx, func(current []Video) ([]Video, bool, error) {
-		byID := make(map[string]Video, len(current)+len(affectedIDs))
-		for _, v := range current {
-			byID[v.ID] = v
-		}
-
-		// Cloud Tasks may deliver delete and update tasks out of order, so sync every affected ID from current YouTube state.
-		for _, vid := range affectedIDs {
-			raw, found := fetchedByID[vid]
-			if !found {
-				delete(byID, vid)
-				continue
-			}
-			ch, subscribed := s.channelsByID[raw.ChannelID]
-			if !subscribed {
-				continue
-			}
-			if v, keep := ClassifyAndFilter(raw, ch.Name, now); keep {
-				byID[v.ID] = v
-			} else {
-				delete(byID, vid)
-			}
-		}
-
-		next := make([]Video, 0, len(byID))
-		for _, v := range byID {
-			if ShouldKeep(v, now) {
-				next = append(next, v)
-			}
-		}
-		SortVideos(next)
-		return next, !videosEqual(current, next), nil
-	})
-	if err != nil {
-		return fmt.Errorf("update feed on websub notification: %w", err)
-	}
-	return nil
-}
-
-type refreshResponse struct {
-	Refreshed int `json:"refreshed"`
-	Kept      int `json:"kept"`
-	Removed   int `json:"removed"`
-}
-
 type queuedResponse struct {
 	Queued bool `json:"queued"`
 }
@@ -269,121 +232,14 @@ func (s *Server) handleRefresh(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusAccepted, queuedResponse{Queued: true})
 }
 
-func (s *Server) runRefresh(ctx context.Context) (refreshResponse, error) {
-	data, err := s.store.Read(ctx)
-	if err != nil {
-		return refreshResponse{}, fmt.Errorf("read feed for refresh: %w", err)
-	}
-	snapshot, err := UnmarshalRSS(data)
-	if err != nil {
-		return refreshResponse{}, fmt.Errorf("unmarshal feed for refresh: %w", err)
-	}
-
-	if len(snapshot) == 0 {
-		return refreshResponse{}, nil
-	}
-
-	queriedIDs := make([]string, 0, len(snapshot))
-	queriedSet := make(map[string]struct{}, len(snapshot))
-	for _, v := range snapshot {
-		if v.ID == "" {
-			continue
-		}
-		if _, exists := queriedSet[v.ID]; exists {
-			continue
-		}
-		queriedSet[v.ID] = struct{}{}
-		queriedIDs = append(queriedIDs, v.ID)
-	}
-
-	raws, err := s.yt.FetchVideos(ctx, queriedIDs)
-	if err != nil {
-		return refreshResponse{}, fmt.Errorf("fetch videos during refresh: %w", err)
-	}
-	fetchedByID := make(map[string]RawVideo, len(raws))
-	for _, raw := range raws {
-		fetchedByID[raw.ID] = raw
-	}
-
-	now := s.now()
-	var kept, removed int
-	err = s.store.Update(ctx, func(latest []Video) ([]Video, bool, error) {
-		kept = 0
-		removed = 0
-		next := make([]Video, 0, len(latest))
-		for _, existing := range latest {
-			if _, wasQueried := queriedSet[existing.ID]; wasQueried {
-				raw, found := fetchedByID[existing.ID]
-				if !found {
-					removed++
-					continue
-				}
-				chName := existing.ChannelName
-				if ch, ok := s.channelsByID[raw.ChannelID]; ok && ch.Name != "" {
-					chName = ch.Name
-				}
-				if updated, keep := ClassifyAndFilter(raw, chName, now); keep {
-					next = append(next, updated)
-					kept++
-				} else {
-					removed++
-				}
-				continue
-			}
-
-			// Preserve brand-new videos added concurrently while FetchVideos was in flight.
-			if ShouldKeep(existing, now) {
-				next = append(next, existing)
-				kept++
-			} else {
-				removed++
-			}
-		}
-
-		SortVideos(next)
-		return next, !videosEqual(latest, next), nil
-	})
-	if err != nil {
-		return refreshResponse{}, fmt.Errorf("save refreshed feed: %w", err)
-	}
-
-	return refreshResponse{
-		Refreshed: len(queriedIDs),
-		Kept:      kept,
-		Removed:   removed,
-	}, nil
-}
-
-type backfillChannelError struct {
-	ChannelID string `json:"channel_id"`
-	Error     string `json:"error"`
-}
-
-type backfillResponse struct {
-	Channels      int                    `json:"channels"`
-	DiscoveredIDs int                    `json:"discovered_ids"`
-	Fetched       int                    `json:"fetched"`
-	TotalManaged  int                    `json:"total_managed"`
-	Errors        []backfillChannelError `json:"errors,omitempty"`
-}
-
-func (s *Server) runBackfill(ctx context.Context) (backfillResponse, error) {
-	resp := backfillResponse{Channels: len(s.channels)}
-	if len(s.channels) == 0 {
-		return resp, nil
-	}
-
-	workers := backfillWorkerCount
-	if len(s.channels) < workers {
-		workers = len(s.channels)
-	}
-
+func (s *Server) discoverUploads(ctx context.Context) ([]string, error) {
+	workers := min(backfillWorkerCount, len(s.channels))
 	jobs := make(chan Channel)
 	var (
 		mu       sync.Mutex
 		wg       sync.WaitGroup
 		allIDs   []string
-		chanErrs []backfillChannelError
+		failures int
 	)
 
 	for range workers {
@@ -394,10 +250,8 @@ func (s *Server) runBackfill(ctx context.Context) (backfillResponse, error) {
 				ids, err := s.yt.FetchRecentVideoIDs(ctx, ch.ID, backfillMaxResults)
 				mu.Lock()
 				if err != nil {
-					chanErrs = append(chanErrs, backfillChannelError{
-						ChannelID: ch.ID,
-						Error:     err.Error(),
-					})
+					failures++
+					slog.Error("uploads discovery failed", "channel_id", ch.ID, "error", err)
 				} else {
 					allIDs = append(allIDs, ids...)
 				}
@@ -409,65 +263,19 @@ func (s *Server) runBackfill(ctx context.Context) (backfillResponse, error) {
 	for _, ch := range s.channels {
 		select {
 		case <-ctx.Done():
-			mu.Lock()
-			chanErrs = append(chanErrs, backfillChannelError{
-				ChannelID: ch.ID,
-				Error:     ctx.Err().Error(),
-			})
-			mu.Unlock()
+			close(jobs)
+			wg.Wait()
+			return nil, ctx.Err()
 		case jobs <- ch:
 		}
 	}
 	close(jobs)
 	wg.Wait()
 
-	uniqueIDs := dedupeNonEmpty(allIDs)
-	resp.DiscoveredIDs = len(uniqueIDs)
-	resp.Errors = chanErrs
-
-	if len(uniqueIDs) == 0 {
-		return resp, nil
+	if failures > 0 {
+		return nil, fmt.Errorf("backfill failed for %d channels", failures)
 	}
-
-	raws, err := s.yt.FetchVideos(ctx, uniqueIDs)
-	if err != nil {
-		return resp, fmt.Errorf("fetch backfill videos: %w", err)
-	}
-	resp.Fetched = len(raws)
-
-	now := s.now()
-	var totalManaged int
-	err = s.store.Update(ctx, func(current []Video) ([]Video, bool, error) {
-		byID := make(map[string]Video, len(current)+len(raws))
-		for _, v := range current {
-			byID[v.ID] = v
-		}
-		for _, raw := range raws {
-			ch, subscribed := s.channelsByID[raw.ChannelID]
-			if !subscribed {
-				continue
-			}
-			if v, keep := ClassifyAndFilter(raw, ch.Name, now); keep {
-				byID[v.ID] = v
-			}
-		}
-
-		next := make([]Video, 0, len(byID))
-		for _, v := range byID {
-			if ShouldKeep(v, now) {
-				next = append(next, v)
-			}
-		}
-		SortVideos(next)
-		totalManaged = len(next)
-		return next, !videosEqual(current, next), nil
-	})
-	if err != nil {
-		return resp, fmt.Errorf("update store during backfill: %w", err)
-	}
-
-	resp.TotalManaged = totalManaged
-	return resp, nil
+	return dedupeNonEmpty(allIDs), ctx.Err()
 }
 
 func (s *Server) handleBackfill(w http.ResponseWriter, r *http.Request) {
@@ -539,6 +347,9 @@ func (s *Server) handleFeedTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if eta, err := strconv.ParseFloat(r.Header.Get("X-CloudTasks-TaskETA"), 64); err == nil {
+		slog.Info("feed task dispatched", "kind", task.Kind, "queue_delay_seconds", float64(time.Now().UnixMilli())/1000-eta)
+	}
 	if err := s.processFeedTask(r.Context(), task); err != nil {
 		slog.Error("feed task failed", "kind", task.Kind, "error", err)
 		http.Error(w, "feed task failed", http.StatusInternalServerError)
@@ -551,33 +362,82 @@ func (s *Server) processFeedTask(ctx context.Context, task FeedTask) error {
 	if err := task.Validate(); err != nil {
 		return err
 	}
-	switch task.Kind {
-	case FeedTaskKindNotification:
-		return s.processNotification(ctx, task.Notification.UpsertVideoIDs, task.Notification.DeleteVideoIDs)
-	case FeedTaskKindRefresh:
-		resp, err := s.runRefresh(ctx)
-		if err == nil {
-			slog.Info("refresh task completed", "refreshed", resp.Refreshed, "kept", resp.Kept, "removed", resp.Removed)
-		}
-		return err
-	case FeedTaskKindBackfill:
-		resp, err := s.runBackfill(ctx)
-		if err != nil {
-			return err
-		}
-		if len(resp.Errors) > 0 {
-			failedChannelIDs := make([]string, 0, len(resp.Errors))
-			for _, channelErr := range resp.Errors {
-				failedChannelIDs = append(failedChannelIDs, channelErr.ChannelID)
-			}
-			slog.Warn("backfill task completed with channel errors", "failed_channels", len(resp.Errors), "channel_ids", failedChannelIDs)
-			return fmt.Errorf("backfill failed for %d channels", len(resp.Errors))
-		}
-		slog.Info("backfill task completed", "channels", resp.Channels, "discovered_ids", resp.DiscoveredIDs, "fetched", resp.Fetched, "total_managed", resp.TotalManaged)
-		return nil
-	default:
-		return fmt.Errorf("unknown feed task kind %q", task.Kind)
+	started := time.Now()
+	err := updateSnapshot(ctx, s.store, task.Kind == FeedTaskKindBackfill, func(current Snapshot) (Snapshot, bool, error) {
+		return s.rebuild(ctx, task, current)
+	})
+	if err == nil {
+		slog.Info("feed task completed", "kind", task.Kind, "elapsed", time.Since(started))
 	}
+	return err
+}
+
+// rebuild runs inside the generation retry. Never reuse targets or YouTube
+// results from an attempt that lost its write precondition.
+func (s *Server) rebuild(ctx context.Context, task FeedTask, current Snapshot) (Snapshot, bool, error) {
+	var ids []string
+	if task.Kind == FeedTaskKindNotification {
+		// Deletes may arrive after republication. Recheck both kinds of notification.
+		ids = append(ids, task.Notification.UpsertVideoIDs...)
+		ids = append(ids, task.Notification.DeleteVideoIDs...)
+	} else {
+		if task.Kind == FeedTaskKindBackfill {
+			discovered, err := s.discoverUploads(ctx)
+			if err != nil {
+				return Snapshot{}, false, err
+			}
+			ids = discovered
+			slog.Info("uploads discovered", "channels", len(s.channels), "ids", len(ids))
+		}
+		for _, v := range current.Videos {
+			ids = append(ids, v.ID)
+		}
+	}
+	ids = dedupeNonEmpty(ids)
+	var raws []RawVideo
+	if len(ids) > 0 {
+		var err error
+		raws, err = s.yt.FetchVideos(ctx, ids)
+		if err != nil {
+			return Snapshot{}, false, fmt.Errorf("fetch videos: %w", err)
+		}
+	}
+	now := s.now().UTC()
+	next := Snapshot{SchemaVersion: 1, GeneratedAt: now, Videos: make([]Video, 0, len(raws))}
+	if task.Kind == FeedTaskKindNotification {
+		queried := make(map[string]bool, len(ids))
+		for _, id := range ids {
+			queried[id] = true
+		}
+		for _, v := range current.Videos {
+			ch, registered := s.channelsByID[v.ChannelID]
+			if !queried[v.ID] && registered && ShouldKeep(v, now) {
+				if ch.Name != "" {
+					v.ChannelName = ch.Name
+				}
+				next.Videos = append(next.Videos, v)
+			}
+		}
+	}
+	registeredPublic := 0
+	for _, raw := range raws {
+		ch, registered := s.channelsByID[raw.ChannelID]
+		if !registered || raw.PrivacyStatus != "public" {
+			continue
+		}
+		registeredPublic++
+		if v, keep := ClassifyAndFilter(raw, ch.Name, now); keep {
+			next.Videos = append(next.Videos, v)
+		}
+	}
+	// Empty playlists or a fully aged-out catalog are valid. A nonempty
+	// discovery with no matching public metadata needs operator investigation.
+	if current.SchemaVersion == 0 && len(ids) > 0 && registeredPublic == 0 {
+		return Snapshot{}, false, errors.New("initial discovery returned no registered public metadata")
+	}
+	SortVideos(next.Videos)
+	changed := task.Kind != FeedTaskKindNotification || !reflect.DeepEqual(current.Videos, next.Videos)
+	return next, changed, nil
 }
 
 func (s *Server) requireAdmin(next http.HandlerFunc) http.HandlerFunc {
@@ -607,54 +467,4 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(v)
-}
-
-func videosEqual(a, b []Video) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if !videoEqual(a[i], b[i]) {
-			return false
-		}
-	}
-	return true
-}
-
-func videoEqual(a, b Video) bool {
-	return a.ID == b.ID &&
-		a.ChannelID == b.ChannelID &&
-		a.ChannelName == b.ChannelName &&
-		a.Title == b.Title &&
-		a.Summary == b.Summary &&
-		a.Status == b.Status &&
-		a.PublishedAt.Equal(b.PublishedAt) &&
-		timePtrEqual(a.ScheduledStartTime, b.ScheduledStartTime) &&
-		timePtrEqual(a.ActualStartTime, b.ActualStartTime) &&
-		timePtrEqual(a.ActualEndTime, b.ActualEndTime) &&
-		a.Duration == b.Duration &&
-		a.ThumbnailURL == b.ThumbnailURL &&
-		a.URL == b.URL &&
-		uint64PtrEqual(a.ViewCount, b.ViewCount) &&
-		uint64PtrEqual(a.ConcurrentViewers, b.ConcurrentViewers)
-}
-
-func timePtrEqual(a, b *time.Time) bool {
-	if a == nil && b == nil {
-		return true
-	}
-	if a == nil || b == nil {
-		return false
-	}
-	return a.Equal(*b)
-}
-
-func uint64PtrEqual(a, b *uint64) bool {
-	if a == nil && b == nil {
-		return true
-	}
-	if a == nil || b == nil {
-		return false
-	}
-	return *a == *b
 }

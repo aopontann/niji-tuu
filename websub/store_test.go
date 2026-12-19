@@ -1,92 +1,225 @@
 package main
 
 import (
-	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
-	"path/filepath"
-	"sync"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"cloud.google.com/go/storage"
+	"google.golang.org/api/option"
 )
 
-func TestFileStoreReadMissingReturnsEmptyValidRSS(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "nested", "rss.xml")
-	now := time.Date(2026, 5, 10, 12, 0, 0, 0, JST)
-	store := NewFileStore(path, FeedMeta{Title: "Local"}, func() time.Time { return now })
-
-	data, err := store.Read(context.Background())
-	if err != nil {
-		t.Fatalf("Read failed: %v", err)
+func seed(t *testing.T, store *FileStore, now time.Time, videos ...Video) {
+	t.Helper()
+	for i := range videos {
+		videos[i].ChannelID = "UCchan1"
+		videos[i].Tags = []string{}
 	}
-	videos, err := UnmarshalRSS(data)
-	if err != nil {
-		t.Fatalf("UnmarshalRSS failed: %v", err)
-	}
-	if len(videos) != 0 {
-		t.Fatalf("expected 0 videos, got %d", len(videos))
+	if err := updateSnapshot(t.Context(), store, true, func(Snapshot) (Snapshot, bool, error) {
+		return Snapshot{SchemaVersion: 1, GeneratedAt: now, Videos: videos}, true, nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 }
 
-func TestFileStoreConcurrentUpdatesNoLostWrites(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "sub", "rss.xml")
-	now := time.Date(2026, 5, 10, 12, 0, 0, 0, JST)
-	store := NewFileStore(path, FeedMeta{Title: "Concurrent"}, func() time.Time { return now })
+func readDoc(t *testing.T, store FeedStore) Snapshot {
+	t.Helper()
+	obj, err := store.read(t.Context(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, err := decodeSnapshot(obj.data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return doc
+}
 
-	const writers = 25
-	var wg sync.WaitGroup
-	errCh := make(chan error, writers)
+func TestSnapshotRouteAndInitialization(t *testing.T) {
+	srv, _, store, _ := newTestEnv(t, time.Now().UTC())
+	h := srv.Handler()
+	request := func(method, path, etag string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, nil)
+		req.Header.Set("If-None-Match", etag)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+	const path = "/v1/videos.json"
+	for _, task := range []FeedTask{{Kind: FeedTaskKindRefresh}, NewNotificationFeedTask([]string{"id"}, nil)} {
+		if err := srv.processFeedTask(t.Context(), task); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("uninitialized task: %v", err)
+		}
+	}
+	if r := request("GET", path, ""); r.Code != 503 || r.Header().Get("Cache-Control") != "no-store" {
+		t.Fatal(r)
+	}
+	if r := request("GET", "/rss.xml", ""); r.Code != 404 {
+		t.Fatal(r)
+	}
+	if err := srv.processFeedTask(t.Context(), FeedTask{Kind: FeedTaskKindBackfill}); err != nil {
+		t.Fatal(err)
+	}
+	get := request("GET", path, "")
+	tag := get.Header().Get("ETag")
+	data, err := os.ReadFile(store.path)
+	if err != nil || get.Code != 200 || tag == "" || get.Body.String() != string(data) || get.Header().Get("Cache-Control") != "public, max-age=60" {
+		t.Fatal(get, err)
+	}
+	for _, method := range []string{"GET", "HEAD"} {
+		if r := request(method, path, `"other", W/`+tag); r.Code != 304 || r.Body.Len() != 0 || r.Header().Get("ETag") != tag {
+			t.Fatal(r)
+		}
+	}
+	head := request("HEAD", path, "")
+	if head.Code != 200 || head.Body.Len() != 0 || head.Header().Get("Content-Length") != get.Header().Get("Content-Length") || head.Header().Get("Content-Type") != snapshotContentType {
+		t.Fatal(head)
+	}
+	before := readDoc(t, store)
+	if err := srv.processFeedTask(t.Context(), FeedTask{Kind: FeedTaskKindRefresh}); err != nil {
+		t.Fatal(err)
+	}
+	after := readDoc(t, store)
+	if after.Videos == nil || len(after.Videos) != 0 || !after.GeneratedAt.After(before.GeneratedAt) {
+		t.Fatal(after)
+	}
+	if err := os.WriteFile(store.path, []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.processFeedTask(t.Context(), FeedTask{Kind: FeedTaskKindBackfill}); err == nil {
+		t.Fatal("overwrote corrupt file")
+	}
+	if r := request("GET", path, ""); r.Code != 503 {
+		t.Fatal(r)
+	}
+}
 
-	for i := range writers {
-		wg.Add(1)
-		go func(idx int) {
-			defer wg.Done()
-			vid := fmt.Sprintf("vid-%02d", idx)
-			err := store.Update(context.Background(), func(current []Video) ([]Video, bool, error) {
-				next := append([]Video(nil), current...)
-				next = append(next, Video{
-					ID:          vid,
-					ChannelID:   "UCtest",
-					ChannelName: "Test",
-					Title:       "Video " + vid,
-					Status:      StatusVideo,
-					PublishedAt: now.Add(-time.Duration(idx) * time.Minute),
-					URL:         "https://www.youtube.com/watch?v=" + vid,
-				})
-				SortVideos(next)
-				return next, true, nil
-			})
-			if err != nil {
-				errCh <- err
+func TestRejectInvalidOutput(t *testing.T) {
+	now := time.Now().UTC()
+	_, _, store, _ := newTestEnv(t, now)
+	seed(t, store, now, Video{ID: "v", Status: StatusLive})
+	err := updateSnapshot(t.Context(), store, false, func(doc Snapshot) (Snapshot, bool, error) {
+		doc.GeneratedAt = now.Add(time.Second)
+		doc.Videos = append(doc.Videos, doc.Videos[0])
+		return doc, true, nil
+	})
+	if err == nil || !readDoc(t, store).GeneratedAt.Equal(now) {
+		t.Fatal("published invalid generation")
+	}
+}
+
+func TestSnapshotSchema(t *testing.T) {
+	v, _ := ClassifyAndFilter(RawVideo{ID: "ok", ChannelID: "ch", PrivacyStatus: "public", LiveBroadcastContent: "live"}, "", time.Now())
+	data, err := json.Marshal(Snapshot{1, time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), []Video{v}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const want = `{"schemaVersion":1,"generatedAt":"2026-01-01T00:00:00Z","videos":[{"videoId":"ok","channelId":"ch","channelName":"","title":"","description":"","tags":[],"status":"live","publishedAt":null,"scheduledStartAt":null,"actualStartAt":null,"actualEndAt":null,"durationSeconds":null,"viewCount":null,"concurrentViewers":null}]}`
+	if string(data) != want {
+		t.Fatal(string(data))
+	}
+	var row map[string]any
+	if err := json.Unmarshal(data, &row); err != nil {
+		t.Fatal(err)
+	}
+	item := row["videos"].([]any)[0].(map[string]any)
+	for key, value := range item {
+		delete(item, key)
+		invalid, _ := json.Marshal(row)
+		if _, err := decodeSnapshot(invalid); err == nil {
+			t.Errorf("accepted missing %s", key)
+		}
+		item[key] = value
+	}
+}
+
+func TestGCSCreateRaceAndPinnedReads(t *testing.T) {
+	const initial = `{"schemaVersion":1,"generatedAt":"2026-01-01T00:00:00Z","videos":[]}`
+	var writes, downloads atomic.Int32
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == "POST":
+			body, err := io.ReadAll(r.Body)
+			if err != nil || !strings.Contains(string(body), snapshotContentType) || !strings.Contains(string(body), snapshotCacheControl) {
+				t.Errorf("upload metadata: %s %v", body, err)
 			}
-		}(i)
-	}
-	wg.Wait()
-	close(errCh)
-
-	for err := range errCh {
-		t.Fatalf("concurrent update failed: %v", err)
-	}
-
-	data, err := store.Read(context.Background())
+			if writes.Add(1) == 1 {
+				if q.Get("ifGenerationMatch") != "0" {
+					t.Errorf("initial write: %v", q)
+				}
+				w.WriteHeader(412)
+				return
+			}
+			if q.Get("ifGenerationMatch") != "42" {
+				t.Errorf("replace: %v", q)
+			}
+			io.WriteString(w, `{"generation":"43"}`)
+		case q.Get("alt") == "media":
+			if q.Get("generation") != "42" {
+				t.Errorf("unpinned: %v", q)
+			}
+			downloads.Add(1)
+			w.Header().Set("X-Goog-Generation", "42")
+			fmt.Fprint(w, initial)
+		case writes.Load() == 0:
+			w.WriteHeader(404)
+		default:
+			io.WriteString(w, `{"generation":"42"}`)
+		}
+	}))
+	defer api.Close()
+	client, err := storage.NewClient(t.Context(), option.WithEndpoint(api.URL+"/"), option.WithoutAuthentication(), storage.WithJSONReads())
 	if err != nil {
-		t.Fatalf("Read after concurrent updates failed: %v", err)
+		t.Fatal(err)
 	}
-	videos, err := UnmarshalRSS(data)
-	if err != nil {
-		t.Fatalf("UnmarshalRSS failed: %v", err)
+	defer client.Close()
+	store := NewGCSStore(client, "bucket", "v1/videos.json")
+	attempts := 0
+	err = updateSnapshot(t.Context(), store, true, func(current Snapshot) (Snapshot, bool, error) {
+		if current.SchemaVersion != attempts {
+			t.Fatalf("stale snapshot: %+v", current)
+		}
+		attempts++
+		return Snapshot{1, time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC), []Video{}}, true, nil
+	})
+	if err != nil || attempts != 2 || writes.Load() != 2 {
+		t.Fatal(err, attempts, writes.Load())
 	}
-	if len(videos) != writers {
-		t.Fatalf("got %d videos, want %d (lost writes detected)", len(videos), writers)
+	obj, err := store.read(t.Context(), `"42"`)
+	if err != nil || obj.etag != `"42"` || obj.data != nil || downloads.Load() != 1 {
+		t.Fatal(obj, err, downloads.Load())
 	}
+}
 
-	seen := make(map[string]bool, writers)
-	for _, v := range videos {
-		seen[v.ID] = true
+func TestSnapshotInvalidValues(t *testing.T) {
+	now := time.Now().UTC()
+	v := Video{ID: "ok", ChannelID: "ch", Status: StatusLive, Tags: []string{}}
+	valid, err := json.Marshal(Snapshot{1, now, []Video{v}})
+	if err != nil {
+		t.Fatal(err)
 	}
-	for i := range writers {
-		id := fmt.Sprintf("vid-%02d", i)
-		if !seen[id] {
-			t.Errorf("missing video %q after concurrent updates", id)
+	for key, replacement := range map[string]string{
+		`"schemaVersion":1`:      `"schemaVersion":2`,
+		`"title":""`:             `"title":null`,
+		`"tags":[]`:              `"tags":[null]`,
+		`"status":"live"`:        `"status":"other"`,
+		`"viewCount":null`:       `"viewCount":-1`,
+		`"publishedAt":null`:     `"publishedAt":"2026-01-01T00:00:00+09:00"`,
+		`"durationSeconds":null`: `"durationSeconds":10`,
+	} {
+		invalid := strings.Replace(string(valid), key, replacement, 1)
+		if _, err := decodeSnapshot([]byte(invalid)); err == nil {
+			t.Errorf("accepted %s", replacement)
 		}
 	}
 }

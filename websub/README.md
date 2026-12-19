@@ -1,15 +1,26 @@
 # websub
 
-YouTube の WebSub（PubSubHubbub）通知を受信し、配信中・配信予定・直近24時間の配信終了アーカイブ・動画・ショートを単一の RSS 2.0 XML にまとめて管理する独立 Go モジュールです。
+YouTube の WebSub（PubSubHubbub）通知を受信し、配信中・配信予定・直近24時間の配信終了アーカイブ・動画・ショートを単一の JSON スナップショット にまとめて管理する独立 Go モジュールです。
 
 ## 特徴
 
 - `channels.csv` に記載したチャンネルを購読し、WebSub 通知をリアルタイム受信
 - YouTube Data API v3 で動画詳細を取得し、`live` / `upcoming` / `ended` / `video` / `short` に分類
 - 保持期間ルール（配信中は常時、配信予定は `-24h` 〜 `+30d`、配信終了・動画・ショートは直近24時間）を自動適用
-- 本番では WebSub 受信・定期更新・初期取り込みを Cloud Tasks に enqueue し、ワーカー側で RSS 更新を直列実行
+- 本番では WebSub 受信・定期更新・初期取り込みを Cloud Tasks に enqueue し、ワーカー側で JSON 更新を直列実行
 - GCS の `GenerationMatch` 楽観ロック＋リトライで同時書き込み競合を防止、ローカル開発では一時ファイル経由の原子リネームで安全に更新
 - 15分ごとの `/refresh` 呼び出しで配信ステータス遷移（`upcoming` → `live` → `ended`）や非公開・削除を反映
+
+## 公開データと更新
+
+正規 URL は <https://storage.googleapis.com/niji-tuu-streams/v1/videos.json>。全キー、保持条件、通知予約例は [AI 活用ガイド](AI_FEED_GUIDE.md) を参照してください。
+
+- 初回は管理者が `POST /backfill` で全登録チャンネルの uploads 先頭1ページ（各最大50件）を探索します。再探索時は既掲載 ID も照会します。チャンネル変更や通知漏れへの対応時に手動で実行してください。
+- `POST /refresh` は掲載 ID のみを照会します。WebSub は削除を含む通知対象 ID を再照会します。いずれも未初期化ならタスクが失敗し、Cloud Tasks が再試行します。RSS からの移行や復元は行いません。
+- 取得 ID を重複排除して50件ずつ照会し、公開中の登録動画を保持条件で絞り込みます。プレイリストの 404 や途中バッチ失敗時は前版を維持します。初回に探索 ID があるのに登録先の公開メタデータが全件欠ける場合も停止します。正常な空の一覧や全件期限外は `videos: []` として保存します。
+- GCS の最新メタデータから固定した世代を読み、全体検証後に世代条件付きで保存します。初回は未作成が条件です。競合時は対象選定と API 照会からやり直します（最大8試行）。変更のない通知は書き込みを省略し、refresh と backfill は成功ごとに生成日時を進めます。
+- Cloud Run は `application/json; charset=utf-8`、`public, max-age=60`、世代に基づく ETag を返します。`If-None-Match` 一致時は 304、未作成・読み取り失敗時は 503 と `no-store` を返します。ローカルの ETag は本文のハッシュです。
+- 本番の 202 はキューへの受付です。ワーカーログの `feed task completed` を種別ごとに監視し、refresh の成功が30分途絶えたら警告してください。切替前に全件探索時間を測り、Cloud Run・HTTP サーバー・Cloud Tasks のタイムアウトを確認してください。
 
 ## チャンネル設定 (`channels.csv`)
 
@@ -29,37 +40,33 @@ UCxxxxxxxxxxxxxxxxxxxxxx,チャンネル名
 | `YOUTUBE_API_KEY` | 必須 | - | YouTube Data API v3 の API キー |
 | `ADMIN_TOKEN` | 必須 | - | 管理エンドポイント (`/refresh`, `/subscribe`, `/backfill`) 用の認証トークン |
 | `STORAGE_MODE` | - | `GCS_BUCKET` 指定時は `gcs`、未指定時は `file` | 保存先モード (`gcs` または `file`) |
-| `GCS_BUCKET` | `gcs` 時必須 | - | RSS ファイルを保存する GCS バケット名 |
-| `GCS_OBJECT` | - | `rss.xml` | GCS 上のオブジェクト名 |
-| `GCS_CACHE_CONTROL` | - | `public, max-age=60` | GCS オブジェクトの `Cache-Control` ヘッダー |
-| `RSS_FILE_PATH` | - | `rss.xml` | `file` モード時の出力先ファイルパス |
+| `GCS_BUCKET` | `gcs` 時必須 | - | JSON ファイルを保存する GCS バケット名 |
+| `GCS_JSON_OBJECT` | `gcs` 時必須 | - | `v1/videos.json` 完全一致。Cloud Run では GCS モード必須 |
+| `VIDEOS_FILE_PATH` | - | `videos.json` | ローカルの出力先 |
 | `WEBSUB_CALLBACK_URL` | `/subscribe` 時必須 | - | WebSub ハブからコールバックを受ける公開 URL (例: `https://<service>/websub`) |
 | `WEBSUB_SECRET` | 推奨 | - | `X-Hub-Signature` (HMAC-SHA1/SHA256) の検証シークレット |
 | `WEBSUB_HUB_URL` | - | `https://pubsubhubbub.appspot.com/subscribe` | WebSub ハブの URL |
 | `WEBSUB_LEASE_SECONDS` | - | `864000` | WebSub 購読のリース秒数（デフォルト10日） |
-| `TASKS_MODE` | - | `inline` | RSS 更新タスクの実行方式 (`cloud_tasks` または `inline`)。`inline` はローカル開発向け |
+| `TASKS_MODE` | - | `inline` | JSON 更新タスクの実行方式 (`cloud_tasks` または `inline`)。`inline` はローカル開発向け |
 | `TASKS_PROJECT_ID` | `cloud_tasks` 時必須 | - | Cloud Tasks queue の GCP プロジェクト ID |
 | `TASKS_LOCATION` | `cloud_tasks` 時必須 | - | Cloud Tasks queue のリージョン |
 | `TASKS_QUEUE` | `cloud_tasks` 時必須 | - | Cloud Tasks queue 名 |
 | `TASKS_WORKER_URL` | `cloud_tasks` 時必須 | - | `/tasks/update` の完全 URL |
 | `TASKS_OIDC_AUDIENCE` | `cloud_tasks` 時必須 | - | Cloud Tasks OIDC token の audience（通常は Cloud Run サービスのベース URL） |
 | `TASKS_SERVICE_ACCOUNT` | `cloud_tasks` 時必須 | - | `/tasks/update` を呼び出す Cloud Tasks 用サービスアカウントのメールアドレス |
-| `FEED_TITLE` | - | `YouTube WebSub Feed` | RSS `<title>` |
-| `FEED_LINK` | - | `https://www.youtube.com/` | RSS `<link>` |
-| `FEED_DESCRIPTION` | - | `YouTube live streams, videos, and shorts managed via WebSub` | RSS `<description>` |
 
 ## エンドポイント
 
 | メソッド & パス | 認証 | 説明 |
 | --- | --- | --- |
 | `GET /healthz` | なし | ヘルスチェック (`200 ok`) |
-| `GET /rss.xml` | なし | 現在の RSS 2.0 XML を返却 (`application/rss+xml; charset=utf-8`) |
+| `GET /v1/videos.json` / `HEAD /v1/videos.json` | なし | 最新の動画一覧。条件付き取得対応 |
 | `GET /websub` | なし | WebSub 購読検証チャレンジ応答 (`channels.csv` に存在するチャンネルのみ許可) |
-| `POST /websub` | `X-Hub-Signature` (`WEBSUB_SECRET` 設定時) | YouTube WebSub Atom 通知を受信し、RSS 更新タスクを enqueue (`202 Accepted`) |
+| `POST /websub` | `X-Hub-Signature` (`WEBSUB_SECRET` 設定時) | YouTube WebSub Atom 通知を受信し、JSON 更新タスクを enqueue (`202 Accepted`) |
 | `POST /refresh` | `Authorization: Bearer <ADMIN_TOKEN>` または `X-Admin-Token` | 管理中の全動画ステータス再取得タスクを enqueue (`202 Accepted`) |
 | `POST /subscribe` | 同上 | `channels.csv` の全チャンネルを WebSub ハブに購読申請。`?backfill=true` なら初期取り込みタスクも enqueue |
 | `POST /backfill` | 同上 | 各チャンネルの最新動画取得タスクを enqueue (`202 Accepted`) |
-| `POST /tasks/update` | Cloud Tasks OIDC token | enqueue された RSS 更新タスクを実行する内部ワーカー |
+| `POST /tasks/update` | Cloud Tasks OIDC token | enqueue された JSON 更新タスクを実行する内部ワーカー |
 
 ## ローカル開発
 
@@ -68,7 +75,7 @@ cd websub
 export YOUTUBE_API_KEY="your-api-key"
 export ADMIN_TOKEN="dev-token"
 export STORAGE_MODE="file"
-export RSS_FILE_PATH="./rss.xml"
+export VIDEOS_FILE_PATH="./videos.json"
 go run .
 ```
 
@@ -78,8 +85,8 @@ go run .
 
 ```bash
 curl -i http://localhost:8080/healthz
-curl -i http://localhost:8080/rss.xml
 curl -X POST -H "Authorization: Bearer dev-token" http://localhost:8080/backfill
+curl -i http://localhost:8080/v1/videos.json
 curl -X POST -H "Authorization: Bearer dev-token" http://localhost:8080/refresh
 ```
 
