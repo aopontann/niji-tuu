@@ -167,9 +167,9 @@ gcloud projects add-iam-policy-binding "${PROJECT_ID}" \
    ```
 
 3. **購読チャンネル設定の更新**
-   - `websub/channels.csv` に購読対象の `channel_id,name` を追記し、デフォルトブランチ（`develop`）へコミット・プッシュします。
+   - `websub/channels.csv` に購読対象の `channel_id,name` を追記し、変更を `main` にマージします。
 4. **アプリケーションのビルドとデプロイ (`Deploy WebSub` ワークフロー)**
-   - GitHub の **Actions > Deploy WebSub > Run workflow** を手動実行します。
+   - **Actions > Deploy WebSub** で自動デプロイの成功を確認します。CSV などに変更がない場合は **Run workflow** から `main` を選んで実行します。
    - Secret Manager の最新値を読み込んだ新しい Cloud Run リビジョンが起動します。
 5. **初回購読と初期動画バックフィルの実行（初回のみ1回）**
    - Terraform outputs に出力された `websub_service_uri` に対して `/subscribe?backfill=true` を1回呼び出します。
@@ -181,3 +181,16 @@ gcloud projects add-iam-policy-binding "${PROJECT_ID}" \
    ```
 
    - 以降は Cloud Scheduler が15分ごとの `/refresh` と毎週日曜 04:00 (JST) の `/subscribe`（リース更新）を自動実行します。これらのエンドポイントは RSS 更新タスクを Cloud Tasks に enqueue し、queue が1秒1件・同時実行1件でワーカーを呼び出して `https://storage.googleapis.com/<RSS_BUCKET_NAME>/rss.xml` を更新します。
+
+## 5. 変更時のデプロイ
+
+PR のマージを含む `main` への push 時に、変更パスに応じて各ワークフローが独立して起動します。
+
+| 変更パス | 自動実行 |
+| --- | --- |
+| `websub/` 配下の `.go`（`*_test.go` を除く）、直下の `go.mod`、`go.sum`、`.ko.yaml`、`channels.csv` | **Deploy WebSub** がテスト・ビルド後に Cloud Run を更新 |
+| モジュールを含む `terraform/` 配下の `.tf`、`terraform/.terraform.lock.hcl` | **Terraform** が `plan` まで実行 |
+
+インフラとアプリの変更は別々の PR に分けます。先にインフラをマージし、`plan` の結果を確認してから **Actions > Terraform > Run workflow** で `main` と `action: apply` を選択します。手動実行では改めて `plan` を作成して適用します。`apply` の成功後にアプリをマージしてください。
+
+再デプロイする場合は **Actions > Deploy WebSub > Run workflow** で対象のブランチを選択します。

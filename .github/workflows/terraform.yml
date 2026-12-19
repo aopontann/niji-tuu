@@ -1,6 +1,12 @@
 name: Terraform
 
 on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'terraform/**/*.tf'
+      - 'terraform/.terraform.lock.hcl'
   workflow_dispatch:
     inputs:
       action:
@@ -22,7 +28,7 @@ concurrency:
 
 jobs:
   terraform:
-    name: Terraform (${{ inputs.action }})
+    name: Terraform (${{ inputs.action || 'plan' }})
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -93,6 +99,6 @@ jobs:
         run: terraform plan -input=false -out=tfplan
 
       - name: Terraform apply
-        if: inputs.action == 'apply'
+        if: github.event_name == 'workflow_dispatch' && inputs.action == 'apply'
         working-directory: terraform
         run: terraform apply -input=false -auto-approve tfplan
