@@ -487,3 +487,33 @@ func TestBackfillUnionAndNotificationChanges(t *testing.T) {
 		t.Fatal("lost explicit zero")
 	}
 }
+
+func TestUnchangedNotificationRetriesConcurrentDeletion(t *testing.T) {
+	now := time.Now().UTC()
+	srv, yt, store, _ := newTestEnv(t, now)
+	raw := RawVideo{ID: "live", ChannelID: "UCchan1", LiveBroadcastContent: "live", PrivacyStatus: "public"}
+	yt.videos[raw.ID] = raw
+	video, _ := ClassifyAndFilter(raw, "Channel One", now)
+	seed(t, store, now, video)
+	calls := 0
+	yt.onFetchHook = func(_ []string) {
+		calls++
+		if calls == 1 {
+			// An earlier delete commits while the republication fetch is in flight.
+			err := updateSnapshot(t.Context(), store, false, func(doc Snapshot) (Snapshot, bool, error) {
+				doc.Videos = []Video{}
+				doc.GeneratedAt = now.Add(time.Nanosecond)
+				return doc, true, nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := srv.processFeedTask(t.Context(), NewNotificationFeedTask([]string{raw.ID}, nil)); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 2 || len(readDoc(t, store).Videos) != 1 {
+		t.Fatalf("lost republication after %d fetches", calls)
+	}
+}

@@ -99,6 +99,15 @@ func updateSnapshot(ctx context.Context, store FeedStore, initialize bool, mutat
 			return fmt.Errorf("%w: clock did not advance", errRetry)
 		}
 		if !changed {
+			// A skipped write has no generation precondition. Verify that the
+			// snapshot we compared against survived the YouTube fetch.
+			latest, err := store.read(ctx, previous.etag)
+			if err != nil {
+				return err
+			}
+			if latest.etag != previous.etag {
+				return fmt.Errorf("%w: snapshot changed during notification", errRetry)
+			}
 			return nil
 		}
 		data, err := json.Marshal(next)
