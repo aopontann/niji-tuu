@@ -575,7 +575,7 @@ EOF
      - **新規枠検知**: 予定時刻を過ぎた待機所を除き、未記録の `videoId` が現れた時（待機所作成、ゲリラ開始、新着動画/ショート公開）
      - **配信開始検知**: `upcoming` → `live` に変化した時
      - **予定時刻変更検知**: `upcoming` のまま将来の時刻に `scheduledStartAt` が変更（開始時間の繰り下げ・繰り上げ）された時
-     - *(任意)* **配信終了検知**: `live` → `ended` に変化し、`actualEndAt` が確認できた時（不要なら通知対象から外す）
+     - *(任意)* **配信終了検知**: `live` → `ended` に変化し、`actualEndAt` が確認できた時。終了日時が遅れて反映された場合は、監視中に初めて確認できた時に通知します。
 3. **初回実行時の大量通知（フラッド）防止**:
    - 初回は `live` と今後48時間以内の `upcoming` だけを案内し、ほかの一致した枠は記録のみ行います。初回に記録した遠い予定が48時間以内に入っただけでは通知しません。
 
@@ -668,7 +668,7 @@ for v in data["videos"]:
     vid = v["videoId"]
     st = v["status"]
     sched = v["scheduledStartAt"]
-    old = prev_state.get(vid)
+    old = next_state.get(vid)
 
     next_state[vid] = {
         "status": st,
@@ -687,6 +687,15 @@ for v in data["videos"]:
             notifications.append(("配信予定", matched, v))
         continue
 
+    # 終了日時が遅れて届く場合は、配信中を観測した枠だけ確認を続ける
+    if st == "ended":
+        if NOTIFY_ON_ENDED and old and (old["status"] == "live" or old.get("pendingEnd")):
+            if v["actualEndAt"]:
+                notifications.append(("配信終了", matched, v))
+            else:
+                next_state[vid]["pendingEnd"] = True
+        continue
+
     # 2回目以降の差分判定
     if old is None:
         label_map = {
@@ -695,13 +704,10 @@ for v in data["videos"]:
             "video": "新着動画公開",
             "short": "新着ショート公開",
         }
-        if st != "ended":
-            notifications.append((label_map.get(st, st), matched, v))
+        notifications.append((label_map.get(st, st), matched, v))
     elif old["status"] != st:
         if st == "live":
             notifications.append(("配信開始", matched, v))
-        elif old["status"] == "live" and st == "ended" and v["actualEndAt"] and NOTIFY_ON_ENDED:
-            notifications.append(("配信終了", matched, v))
     elif st == "upcoming" and old.get("scheduledStartAt") != sched:
         old_t = fmt_jst(old.get("scheduledStartAt"))
         new_t = fmt_jst(sched)
