@@ -110,11 +110,6 @@ resource "google_cloud_run_v2_service" "websub" {
       }
 
       env {
-        name  = "GCS_OBJECT"
-        value = "rss.xml"
-      }
-
-      env {
         name  = "GCS_JSON_OBJECT"
         value = "v1/videos.json"
       }
@@ -280,7 +275,7 @@ resource "google_cloud_scheduler_job" "refresh" {
   project          = var.project_id
   name             = "${var.service_name}-refresh"
   region           = var.region
-  description      = "Refresh tracked YouTube video statuses in websub RSS feed every 15 minutes"
+  description      = "Refresh tracked YouTube video statuses in the public video JSON snapshot every 15 minutes"
   schedule         = "*/15 * * * *"
   time_zone        = "Asia/Tokyo"
   attempt_deadline = "120s"

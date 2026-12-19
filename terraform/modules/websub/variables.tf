@@ -20,7 +20,7 @@ variable "service_name" {
 }
 
 variable "rss_bucket_name" {
-  description = "GCS bucket name for storing and publicly serving rss.xml."
+  description = "GCS bucket name for storing and serving the public video JSON snapshot."
   type        = string
 }
 

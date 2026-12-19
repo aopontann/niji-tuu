@@ -14,7 +14,7 @@ output "callback_url" {
 }
 
 output "rss_bucket_name" {
-  description = "GCS bucket name hosting rss.xml."
+  description = "GCS bucket name hosting the public video JSON snapshot."
   value       = google_storage_bucket.rss.name
 }
 

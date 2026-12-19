@@ -8,7 +8,7 @@ Google Cloud 上の共有基盤（API 有効化・Artifact Registry）とサー�
 terraform/
 ├── backend.tf              # GCS バックエンド定義（バケット名は init 時に注入）
 ├── main.tf                 # API 有効化、共有 Artifact Registry、各モジュールの呼び出し
-├── outputs.tf              # ルート出力（Cloud Run URL、RSS 公開 URL、Secret ID 等）
+├── outputs.tf              # ルート出力（Cloud Run URL、動画 JSON 公開 URL、Secret ID 等）
 ├── providers.tf            # Google Cloud プロバイダ設定
 ├── variables.tf            # 入力変数とバリデーション
 ├── versions.tf             # Terraform >= 1.6.0 / hashicorp/google ~> 6.0
@@ -129,7 +129,7 @@ GitHub リポジトリの **Settings > Secrets and variables > Actions** に以�
 | `TFSTATE_BUCKET` | 必須 | - | 2.2 で作成した `tfstate` 用 GCS バケット名 |
 | `WIF_PROVIDER` | 必須 | - | `projects/<PROJECT_NUMBER>/locations/global/workloadIdentityPools/github-actions-pool/providers/github-actions-provider` |
 | `WIF_SERVICE_ACCOUNT` | 必須 | - | `github-actions-deployer@<PROJECT_ID>.iam.gserviceaccount.com` |
-| `RSS_BUCKET_NAME` | 必須 | - | `rss.xml` を公開配信するグローバル一意な GCS バケット名 |
+| `RSS_BUCKET_NAME` | 必須 | - | 動画一覧 `v1/videos.json` を公開配信するグローバル一意な GCS バケット名 |
 | `GCP_REGION` | 任意 | `asia-northeast1` | デプロイ先リージョン |
 | `ARTIFACT_REGISTRY_REPO` | 任意 | `niji-tuu` | Artifact Registry リポジトリ ID |
 | `WEBSUB_SERVICE_NAME` | 任意 | `niji-tuu-websub` | Cloud Run サービス名および実行用 SA ID（6〜30文字） |
@@ -180,7 +180,9 @@ gcloud projects add-iam-policy-binding "${PROJECT_ID}" \
      "https://<WEBSUB_SERVICE_URI>/subscribe?backfill=true"
    ```
 
-   - 以降は Cloud Scheduler が15分ごとの `/refresh` と毎週日曜 04:00 (JST) の `/subscribe`（リース更新）を自動実行します。これらのエンドポイントは RSS 更新タスクを Cloud Tasks に enqueue し、queue が1秒1件・同時実行1件でワーカーを呼び出して `https://storage.googleapis.com/<RSS_BUCKET_NAME>/rss.xml` を更新します。
+   - 初期取り込みは非同期です。ワーカーログで backfill の `feed task completed` を確認し、Terraform 出力 `websub_videos_public_url`（`https://storage.googleapis.com/<RSS_BUCKET_NAME>/v1/videos.json`）で動画一覧を確認します。
+   - Cloud Scheduler は15分ごとに `/refresh` を呼び出します。Cloud Tasks 経由でワーカーが掲載中の動画の状態を再取得し、公開 JSON を更新します。
+   - 毎週日曜 04:00 (JST) には Cloud Scheduler が `/subscribe` を呼び出し、WebSub の購読リースを更新します。
 
 ## 5. 変更時のデプロイ
 
@@ -194,10 +196,3 @@ PR のマージを含む `main` への push 時に、変更パスに応じて各
 インフラとアプリの変更は別々の PR に分けます。先にインフラをマージし、`plan` の結果を確認してから **Actions > Terraform > Run workflow** で `main` と `action: apply` を選択します。手動実行では改めて `plan` を作成して適用します。`apply` の成功後にアプリをマージしてください。
 
 再デプロイする場合は **Actions > Deploy WebSub > Run workflow** で対象のブランチを選択します。
-
-### RSS から動画 JSON への切り替え
-
-1. 移行中は他のアプリ変更による自動デプロイの割り込みを防ぎ、先に Terraform の PR を `main` にマージします。`plan` でリソースの再作成がないことを確認し、上記の手順で手動で `apply` します。
-2. **Deploy WebSub** はイメージのみを更新するため、アプリの PR をマージする前に、Cloud Run の稼働中のリビジョンで `GCS_JSON_OBJECT=v1/videos.json` を確認します。出力 `websub_videos_public_url` は公開予定の URL です。初回の backfill が成功すると JSON が公開されます。
-3. Cloud Tasks キューの配信を一時停止し、実行中のタスクが終了してからアプリの PR をマージします。新版へのトラフィック移行後、`POST /backfill` の受付を確認して配信を再開します。
-4. backfill と refresh のワーカーの成功と公開内容を検証するまで、既存の `rss.xml`、`GCS_OBJECT`、`websub_rss_public_url` を維持します。撤去は切り替え成功後に別途行います。
