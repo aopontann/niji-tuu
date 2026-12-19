@@ -99,13 +99,14 @@ func updateSnapshot(ctx context.Context, store FeedStore, initialize bool, mutat
 	return retry(ctx, func() error {
 		previous, err := store.read(ctx, "")
 		var current Snapshot
+		var migrated bool
 		switch {
 		case errors.Is(err, ErrNotFound) && initialize:
 		// Only a complete backfill can create the initial generation.
 		case err != nil:
 			return err
 		default:
-			current, err = decodeSnapshot(previous.data)
+			current, err = decodeStoredSnapshot(previous.data, &migrated)
 			if err != nil {
 				return fmt.Errorf("invalid stored snapshot: %w", err)
 			}
@@ -117,7 +118,7 @@ func updateSnapshot(ctx context.Context, store FeedStore, initialize bool, mutat
 		if !next.GeneratedAt.After(current.GeneratedAt) {
 			return fmt.Errorf("%w: clock did not advance", errRetry)
 		}
-		if !changed {
+		if !changed && !migrated {
 			// A skipped write has no generation precondition. Verify that the
 			// snapshot we compared against survived the YouTube fetch.
 			latest, err := store.read(ctx, previous.etag)
@@ -170,7 +171,7 @@ func (s *FileStore) read(ctx context.Context, ifNoneMatch string) (object, error
 	if err != nil {
 		return object{}, err
 	}
-	tag := fmt.Sprintf(`"%x"`, sha256.Sum256(data))
+	tag := fmt.Sprintf(`"excerpt-%x"`, sha256.Sum256(data))
 	if matchesETag(ifNoneMatch, tag) {
 		data = nil
 	}
@@ -229,7 +230,7 @@ func (s *GCSStore) read(ctx context.Context, ifNoneMatch string) (object, error)
 	if attrs.Generation <= 0 {
 		return object{}, errors.New("invalid GCS generation")
 	}
-	result := object{generation: attrs.Generation, etag: fmt.Sprintf(`"%d"`, attrs.Generation)}
+	result := object{generation: attrs.Generation, etag: fmt.Sprintf(`"excerpt-%d"`, attrs.Generation)}
 	if matchesETag(ifNoneMatch, result.etag) {
 		return result, nil
 	}

@@ -467,18 +467,19 @@ func TestBackfillUnionAndNotificationChanges(t *testing.T) {
 		}
 		return readDoc(t, store)
 	}
+	raw.Tags = []string{"b", "a"}
+	yt.videos["new"] = raw
 	if !notify().GeneratedAt.Equal(before.GeneratedAt) {
 		t.Fatal("unchanged notification wrote snapshot")
 	}
 	for _, change := range []func(){
 		func() { raw.Description += "\r\n  https://example.org/  " },
-		func() { raw.Tags = []string{"b", "a"} },
 		func() { raw.ViewCount = new(uint64) },
 	} {
 		change()
 		yt.videos["new"] = raw
 		after := notify()
-		if !after.GeneratedAt.After(before.GeneratedAt) || after.Videos[1].Description != raw.Description || !slices.Equal(after.Videos[1].Tags, raw.Tags) {
+		if !after.GeneratedAt.After(before.GeneratedAt) || after.Videos[1].Description != raw.Description {
 			t.Fatal(after)
 		}
 		before = after

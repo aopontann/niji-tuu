@@ -18,6 +18,12 @@ type Snapshot struct {
 // Decode the exact bytes being read or published. Go's default struct decoder
 // accepts missing keys and even null for non-nullable strings.
 func decodeSnapshot(data []byte) (Snapshot, error) {
+	return decodeStoredSnapshot(data, nil)
+}
+
+// A non-nil migrated flag allows legacy v1 input and signals a required rewrite.
+// New output must already satisfy the public contract.
+func decodeStoredSnapshot(data []byte, migrated *bool) (Snapshot, error) {
 	var doc Snapshot
 	if !utf8.Valid(data) {
 		return doc, errors.New("snapshot is not UTF-8")
@@ -40,7 +46,7 @@ func decodeSnapshot(data []byte) (Snapshot, error) {
 	seen := make(map[string]bool, len(rows))
 	for i, row := range rows {
 		v := &doc.Videos[i]
-		if err := decodeVideo(row, v); err != nil {
+		if err := decodeVideo(row, v, migrated); err != nil {
 			return doc, fmt.Errorf("videos[%d]: %w", i, err)
 		}
 		if seen[v.ID] || !ShouldKeep(*v, doc.GeneratedAt) {
@@ -51,7 +57,7 @@ func decodeSnapshot(data []byte) (Snapshot, error) {
 	return doc, nil
 }
 
-// Both YouTube and stored snapshots must reject null elements. Decoding
+// YouTube tags must reject null elements. Decoding
 // directly into []string silently turns them into empty strings.
 type tagList []string
 
@@ -74,14 +80,13 @@ func (tags *tagList) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-func decodeVideo(row []byte, v *Video) error {
+func decodeVideo(row []byte, v *Video, migrated *bool) error {
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(row, &fields); err != nil {
 		return err
 	}
 	// Decode exact keys individually. Struct decoding also accepts case
 	// variants, which would let unknown keys overwrite required fields.
-	var tags tagList
 	for _, field := range []struct {
 		key      string
 		dst      any
@@ -93,7 +98,6 @@ func decodeVideo(row []byte, v *Video) error {
 		{"title", &v.Title, false},
 		{"description", &v.Description, false},
 		{"status", &v.Status, false},
-		{"tags", &tags, false},
 		{"publishedAt", &v.PublishedAt, true},
 		{"scheduledStartAt", &v.ScheduledStartTime, true},
 		{"actualStartAt", &v.ActualStartTime, true},
@@ -110,7 +114,16 @@ func decodeVideo(row []byte, v *Video) error {
 			return fmt.Errorf("%s: %w", field.key, err)
 		}
 	}
-	v.Tags = tags
+	// Legacy tags are discarded just like other extra fields.
+	_, hasTags := fields["tags"]
+	excerpt := descriptionExcerpt(v.Description)
+	if hasTags || excerpt != v.Description {
+		if migrated == nil {
+			return errors.New("legacy video fields in public snapshot")
+		}
+		*migrated = true
+		v.Description = excerpt
+	}
 	if v.ID == "" || v.ChannelID == "" {
 		return errors.New("empty ID")
 	}
