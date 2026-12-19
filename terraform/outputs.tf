@@ -23,6 +23,11 @@ output "websub_rss_public_url" {
   value       = "https://storage.googleapis.com/${module.websub.rss_bucket_name}/rss.xml"
 }
 
+output "websub_videos_public_url" {
+  description = "Planned public GCS URL for the v1 video snapshot."
+  value       = "https://storage.googleapis.com/${module.websub.rss_bucket_name}/v1/videos.json"
+}
+
 output "websub_secret_ids" {
   description = "Secret Manager secret IDs used by websub."
   value       = module.websub.secret_ids

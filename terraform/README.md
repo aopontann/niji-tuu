@@ -194,3 +194,10 @@ PR のマージを含む `main` への push 時に、変更パスに応じて各
 インフラとアプリの変更は別々の PR に分けます。先にインフラをマージし、`plan` の結果を確認してから **Actions > Terraform > Run workflow** で `main` と `action: apply` を選択します。手動実行では改めて `plan` を作成して適用します。`apply` の成功後にアプリをマージしてください。
 
 再デプロイする場合は **Actions > Deploy WebSub > Run workflow** で対象のブランチを選択します。
+
+### RSS から動画 JSON への切り替え
+
+1. 移行中は他のアプリ変更による自動デプロイの割り込みを防ぎ、先に Terraform の PR を `main` にマージします。`plan` でリソースの再作成がないことを確認し、上記の手順で手動で `apply` します。
+2. **Deploy WebSub** はイメージのみを更新するため、アプリの PR をマージする前に、Cloud Run の稼働中のリビジョンで `GCS_JSON_OBJECT=v1/videos.json` を確認します。出力 `websub_videos_public_url` は公開予定の URL です。初回の backfill が成功すると JSON が公開されます。
+3. Cloud Tasks キューの配信を一時停止し、実行中のタスクが終了してからアプリの PR をマージします。新版へのトラフィック移行後、`POST /backfill` の受付を確認して配信を再開します。
+4. backfill と refresh のワーカーの成功と公開内容を検証するまで、既存の `rss.xml`、`GCS_OBJECT`、`websub_rss_public_url` を維持します。撤去は切り替え成功後に別途行います。
