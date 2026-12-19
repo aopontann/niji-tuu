@@ -1,6 +1,6 @@
 ---
 name: nijisanji-streams
-description: "にじさんじライバーの配信中・配信予定・直近24時間の配信後アーカイブおよび投稿動画・ショート情報をリアルタイムJSON (videos.json) から取得・検索・監視・要約するためのガイド。にじさんじの配信状況、毎朝のスケジュール通知、推しライバー専用の枠監視（自枠・コラボ検知・重複通知防止）、大型企画の横断検索を行う際に使用する。"
+description: "にじさんじライバーの配信中・配信予定・直近24時間の配信後アーカイブおよび投稿動画・ショート情報をリアルタイムJSON (videos.json) から取得・検索・監視・要約するためのガイド。にじさんじの配信状況、毎朝のスケジュール通知、推しライバー専用の枠監視、指定キーワード（マイクラ等のゲーム名・企画名）の枠作成検知・開始N分前リマインド通知、大型企画の横断検索を行う際に使用する。"
 version: "0.1.0"
 ---
 
@@ -667,7 +667,150 @@ EOF
 
 ---
 
-### ユースケース③：大型企画・箱イベント・大会の横断トラッキング
+### ユースケース③：事前指定キーワードの配信枠検知＆開始N分前リマインド通知
+
+事前に指定したゲーム名やジャンル（例：「マイクラ」「雑談」「歌枠」「APEX」など）に関連する配信について、**① 待機所（枠）が立ったタイミング（またはゲリラ配信が始まった瞬間）** や **② 配信開始の N分前（例：15分前）** に自動通知する手順です。
+
+#### 設計の3つのポイント
+
+1. **表記ゆれ（エイリアス）をセットで登録する**:
+   - たとえばユーザーが「マイクラ」を指定した場合でも、実際の配信タイトルは `【Minecraft】` や `マインクラフト` と表記されるケースが多くあります。AI側で設定を作成する際は、**日本語略称・正式名称・英語表記を1つのキーワードグループ（例: `["マイクラ", "マインクラフト", "minecraft"]`）に展開** して検索することで取りこぼしを防げます。
+2. **「枠が立ったとき」と「開始N分前」の2段階フラグ管理**:
+   - 状態ファイル（`keyword_state.json`）で `videoId` ごとに `notifiedCreated`（枠作成通知済み）と `notifiedReminder`（開始前リマインド済み）を分けて記録します。
+   - これにより、「枠が立った時だけ通知」「開始15分前だけ通知」「枠が立った時と開始15分前の両方通知」を自由に選べます。
+   - **重複通知の自動抑止**: 配信開始の10分前に急遽待機所が立った場合など、枠作成検知とN分前ウィンドウが同時に重なった場合は「開始◯分前」の通知1回にまとめて二重通知を防ぎます。また、`scheduledStartAt`（開始予定時刻）が延期・変更された場合は `notifiedReminder` を自動リセットし、変更後の時刻のN分前に改めてリマインドします。
+3. **対象は `upcoming` と `live` のみに絞る**:
+   - 「これから見られる配信・今やっている配信」を通知するため、終了済みアーカイブ（`ended`）やショート動画（`short`）は除外し、さらに数ヶ月先のフリーチャット枠に反応しないよう `scheduledStartAt` が今後7日以内の枠に限定します。
+
+#### 実行スクリプト（枠作成検知 ＋ 開始N分前リマインド対応）
+
+5分おき等の定期タスクで実行するスクリプトです。`KEYWORD_RULES` の `notify_on_created` と `remind_minutes_before` で通知タイミングを制御できます。
+
+```bash
+python3 - <<'EOF'
+import json, os, time, urllib.request
+from datetime import datetime, timezone, timedelta
+
+URL = "https://storage.googleapis.com/niji-tuu-streams/v1/videos.json"
+STATE_PATH = os.path.expanduser("~/.local/state/niji-tuu/keyword_state.json")
+JST = timezone(timedelta(hours=9))
+
+# ▼ 事前指定キーワードの設定例
+# - notify_on_created: True にすると枠が立った時点（またはゲリラ開始時）に通知
+# - remind_minutes_before: 整数 N（例: 15）にすると開始N分前以内に入った時点で通知（不要なら None）
+KEYWORD_RULES = [
+    {
+        "name": "マイクラ",
+        "keywords": ["マイクラ", "マインクラフト", "minecraft"],
+        "notify_on_created": True,
+        "remind_minutes_before": 15,
+    },
+]
+
+MAX_UPCOMING_DAYS = 7  # 常設フリーチャット枠などを除外するため7日先までに限定
+
+def parse_utc(s):
+    if not s:
+        return None
+    return datetime.fromisoformat(s.rstrip("Z").split(".")[0]).replace(tzinfo=timezone.utc)
+
+def fmt_jst(s):
+    dt = parse_utc(s)
+    return dt.astimezone(JST).strftime("%m/%d %H:%M") if dt else "未定"
+
+req = urllib.request.Request(URL, headers={"User-Agent": "Mozilla/5.0 (Muse-Keyword-Monitor/1.0)"})
+with urllib.request.urlopen(req, timeout=15) as res:
+    data = json.loads(res.read().decode("utf-8"))
+
+os.makedirs(os.path.dirname(STATE_PATH), exist_ok=True)
+prev_state = {}
+if os.path.exists(STATE_PATH):
+    with open(STATE_PATH, encoding="utf-8") as f:
+        prev_state = json.load(f)
+
+now_utc = datetime.now(timezone.utc)
+now_ts = int(time.time())
+# 48時間以内に観測された状態を保持し、古いエントリは自動削除
+next_state = {
+    k: info for k, info in prev_state.items()
+    if now_ts - info.get("lastSeen", 0) < 172800
+}
+
+notifications = []
+
+for v in data["videos"]:
+    st = v["status"]
+    if st not in ("upcoming", "live"):
+        continue
+
+    sched_dt = parse_utc(v["scheduledStartAt"])
+    if st == "upcoming" and sched_dt and (sched_dt - now_utc) > timedelta(days=MAX_UPCOMING_DAYS):
+        continue
+
+    text_lower = f"{v['title']}\n{v['description']}".lower()
+
+    for rule in KEYWORD_RULES:
+        matched_kw = next((kw for kw in rule["keywords"] if kw.lower() in text_lower), None)
+        if not matched_kw:
+            continue
+
+        state_key = f"{rule['name']}::{v['videoId']}"
+        rec = prev_state.get(state_key, {
+            "notifiedCreated": False,
+            "notifiedReminder": False,
+            "scheduledStartAt": v["scheduledStartAt"],
+        })
+
+        # 開始予定時刻が変更された場合は開始前リマインドを再送できるようリセット
+        if rec.get("scheduledStartAt") != v["scheduledStartAt"]:
+            rec["notifiedReminder"] = False
+            rec["scheduledStartAt"] = v["scheduledStartAt"]
+
+        remind_min = rule.get("remind_minutes_before")
+        in_remind_window = False
+        mins_left = None
+        if remind_min is not None and st == "upcoming" and sched_dt:
+            mins_left = int((sched_dt - now_utc).total_seconds() // 60)
+            # 定期実行のタイミング誤差を考慮し、予定時刻の5分過ぎ〜N分前を判定窓とする
+            if -5 <= mins_left <= remind_min:
+                in_remind_window = True
+
+        # ① 開始N分前リマインド（枠作成と同時にN分前以内だった場合もこちらに一本化して二重通知を防止）
+        if in_remind_window and not rec["notifiedReminder"]:
+            timing = f"まもなく開始（あと約{max(mins_left, 0)}分）" if mins_left >= 0 else "開始予定時刻"
+            notifications.append((f"{rule['name']}：{timing}", v))
+            rec["notifiedReminder"] = True
+            rec["notifiedCreated"] = True
+        # ② 枠が立ったとき（または事前枠なしで配信中になったゲリラ枠）の通知
+        elif rule.get("notify_on_created") and not rec["notifiedCreated"]:
+            ev = "新規配信枠が立ちました" if st == "upcoming" else "配信中（ゲリラ/開始済み）"
+            notifications.append((f"{rule['name']}：{ev}", v))
+            rec["notifiedCreated"] = True
+            if st == "live":
+                rec["notifiedReminder"] = True
+
+        rec["lastSeen"] = now_ts
+        next_state[state_key] = rec
+
+with open(STATE_PATH, "w", encoding="utf-8") as f:
+    json.dump(next_state, f, ensure_ascii=False, indent=2)
+
+if not notifications:
+    print("NO_NEW_EVENTS")
+else:
+    for header, v in notifications:
+        when = (
+            f"{fmt_jst(v['scheduledStartAt'])}開始予定"
+            if v["status"] == "upcoming"
+            else f"{fmt_jst(v['actualStartAt'])}〜配信中"
+        )
+        print(f"- 【{header}】{when}\n  {v['channelName']}: {v['title']}\n  https://youtu.be/{v['videoId']}")
+EOF
+```
+
+---
+
+### ユースケース④：大型企画・箱イベント・大会の横断トラッキング
 
 VCR（GTA / Rust 等）、にじさんじ甲子園、大型マイクラ鯖、APEX大会、ライブ同時視聴（`#にじきみ` 等）などの期間中に、参加枠を一括で把握する手順です。
 
@@ -711,6 +854,14 @@ Muse の常駐設定ファイル（`AGENTS.md` 等）やスケジュールタス
 10分おきに `nijisanji-streams` スキルの「ユースケース②（推しライバー専用監視）」スクリプトを実行してください。
 - 出力が `NO_NEW_EVENTS` の場合は何も通知せず静かに終了してください。
 - 新規待機所、配信開始（ゲリラ含む）、開始予定時刻の変更、新着動画・ショート、他枠コラボが検知された場合のみ、イベント種別・開始時刻(JST)・タイトル・YouTubeリンクを即座に通知してください。
+```
+
+#### ④ Muse 定期タスク指示文の例（キーワード配信監視・開始前リマインド）
+
+```markdown
+5分おきに `nijisanji-streams` スキルの「ユースケース③（事前指定キーワードの配信枠検知＆開始N分前リマインド通知）」を実行してください。
+- 監視キーワードは「マイクラ」（表記ゆれとして `マイクラ`, `マインクラフト`, `minecraft` を含む）とし、新しく配信枠が立った時と、配信開始15分前の両方で通知してください。
+- 出力が `NO_NEW_EVENTS` の場合は何も通知せず静かに終了してください。
 ```
 
 ---
