@@ -92,10 +92,10 @@ go test -race -v ./...
 
 ## 本番デプロイ（Terraform + GitHub Actions）
 
-本番環境の GCP リソース（Artifact Registry、GCS バケット、Secret Manager、Cloud Run、Cloud Tasks、Cloud Scheduler）は [`terraform/`](../terraform/README.md) でコード管理し、GitHub Actions の手動ワークフロー（`workflow_dispatch`）からデプロイします。
+本番環境の GCP リソース（Artifact Registry、GCS バケット、Secret Manager、Cloud Run、Cloud Tasks、Cloud Scheduler）は [`terraform/`](../terraform/README.md) でコード管理します。インフラ変更は先に `main` にマージし、自動 `plan` の確認と手動 `apply` が完了してからアプリ変更をマージします。
 
 1. **初回ブートストラップとインフラ構築**: [`terraform/README.md`](../terraform/README.md) の手順に従い、WIF 設定・GitHub Variables/Secrets 登録・**Terraform** ワークフロー（`plan` → `apply`）・Secret Manager への実値登録を行います。
-2. **アプリのビルド・デプロイ**: `websub/channels.csv` やコードを更新してプッシュした後、GitHub Actions の **Deploy WebSub**（[`.github/workflows/deploy-websub.yml`](../.github/workflows/deploy-websub.yml)）を手動実行します。`ko` でイメージがビルド・Artifact Registry へ push され、Cloud Run のコンテナイメージのみが更新されます。
+2. **アプリのビルド・デプロイ**: `websub/channels.csv` や本体コードの変更を `main` に push すると、GitHub Actions の **Deploy WebSub**（[`.github/workflows/deploy-websub.yml`](../.github/workflows/deploy-websub.yml)）が自動実行されます。`ko` でイメージがビルド・Artifact Registry へ push され、Cloud Run のコンテナイメージのみが更新されます。
 3. **初回購読・チャンネル追加時**: 初回デプロイ直後（または即座に新規チャンネルを購読反映したい場合）は手動で1回実行します。
 
 ```bash

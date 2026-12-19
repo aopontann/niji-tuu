@@ -1,6 +1,16 @@
 name: Deploy WebSub
 
 on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'websub/**/*.go'
+      - '!websub/**/*_test.go'
+      - 'websub/go.mod'
+      - 'websub/go.sum'
+      - 'websub/.ko.yaml'
+      - 'websub/channels.csv'
   workflow_dispatch:
 
 permissions:
