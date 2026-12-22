@@ -30,4 +30,6 @@ go run .
 
 1. [共通の GCP・GitHub 設定](../terraform/README.md)に加え、Secret Manager の既存の `DSN` に有効なバージョンがあることを確認し、GitHub Actions Secrets に `SONG_TASK_URL` と `DISCORD_TASK_URL` を登録します。
 2. Actions の **Terraform** で plan を確認し、apply を実行します。URL は sensitive 変数から Cloud Run の環境変数に設定され、Terraform の state にも保存されます。
-3. **Deploy Video Relay** を main で手動実行します。テスト後に ko でイメージをビルドし、Artifact Registry に push して `niji-tuu-video-relay` の初期イメージを更新します。以降もコードの更新時に手動実行します。
+3. new_video の通常・検索モードの定期実行を一時停止し、旧版の実行がすべて終了してから、この変更を含む新版をデプロイします。新版は DB への保存までを担当します。
+4. 旧版が最後に直接送信した動画の登録区間が終了してから **Deploy Video Relay** を main で手動実行します。テスト後に ko でイメージをビルドし、Artifact Registry に push して `niji-tuu-video-relay` の初期イメージを更新します。以降もコードの更新時に手動実行します。
+5. デプロイ完了後に new_video の定期実行を再開します。例えば旧版が 12:03 に登録・送信した場合は、12:05 の Scheduler 実行が終わってから中継を有効にすると、初回の 12:10 に 12:05 以降の登録分だけを送信できます。

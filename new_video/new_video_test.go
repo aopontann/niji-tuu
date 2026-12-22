@@ -243,9 +243,6 @@ func TestSaveVideos(t *testing.T) {
 }
 
 func TestCheckNewVideoJob(t *testing.T) {
-	t.Setenv("SONG_TASK_URL", "https://example.com/")
-	t.Setenv("DISCORD_TASK_URL", "https://example.com/")
-
 	// 実際のAPIを叩いていて時間によって取得データが変わるため、最新のデータに書き換えてテストをすること
 	tests := []struct {
 		name          string
@@ -292,9 +289,6 @@ func TestCheckNewVideoJob(t *testing.T) {
 }
 
 func TestCheckNewVideoJobSearchMode(t *testing.T) {
-	t.Setenv("SONG_TASK_URL", "https://example.com/")
-	t.Setenv("DISCORD_TASK_URL", "https://example.com/")
-
 	err := CheckNewVideoJobSearchMode()
 	if err != nil {
 		t.Error(err)

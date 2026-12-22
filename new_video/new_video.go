@@ -1,8 +1,6 @@
 package main
 
 import (
-	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -11,8 +9,6 @@ import (
 	"time"
 
 	"github.com/aopontann/niji-tuu/internal"
-	multierror "github.com/hashicorp/go-multierror"
-	"github.com/hashicorp/go-retryablehttp"
 	"github.com/jmoiron/sqlx"
 )
 
@@ -184,9 +180,7 @@ func CheckNewVideoJob() error {
 		slog.Error(commitErr.Error())
 		return commitErr
 	}
-
-	err = NewVideoWebHook(vids)
-	return err
+	return nil
 }
 
 // CheckNewVideoJobSearchMode CheckNewVideoJobとは違いYoutube Data APIのSearchで新着動画を取得する
@@ -235,9 +229,7 @@ func CheckNewVideoJobSearchMode() error {
 		slog.Error(commitErr.Error())
 		return commitErr
 	}
-
-	err = NewVideoWebHook(notExistsID)
-	return err
+	return nil
 }
 
 // GetStatusChangedVtubers 動画数もしくはプレイリストのURLが変更されたvtuber情報を取得
@@ -403,46 +395,4 @@ func SaveVideos(videos []internal.Video, tx *sqlx.Tx) error {
 	}
 
 	return nil
-}
-
-// NewVideoWebHook 新しい動画がアップロードされた動画IDを含めたHTTPリクエストを送信
-func NewVideoWebHook(vids []string) error {
-	if len(vids) == 0 {
-		return nil
-	}
-	// 登録されたURLにリクエストを送信
-	// リクエストが失敗してもリトライするように
-	// どれかのリクエストが失敗しても、他のリクエストには影響が出ないように
-	vidsStr := strings.Join(vids, ",")
-	callbackUrls := []string{
-		os.Getenv("SONG_TASK_URL"),
-		os.Getenv("DISCORD_TASK_URL"),
-	}
-
-	retryClient := retryablehttp.NewClient()
-	retryClient.RetryMax = 2
-
-	var meg multierror.Group
-
-	for _, url := range callbackUrls {
-		customURL := fmt.Sprintf("%s?v=%s", url, vidsStr)
-		meg.Go(func() error {
-			resp, err := retryClient.Post(customURL, "application/json", nil)
-			if err != nil {
-				slog.Error(err.Error())
-				return err
-			}
-			defer resp.Body.Close()
-			// keepAliveできずにコネクションが再利用されずに終了してしまうため、bodyを読みきる
-			// io.Discardは書き込んだバイトを全て捨てる
-			_, err = io.Copy(io.Discard, resp.Body)
-			if err != nil {
-				return err
-			}
-			return nil
-		})
-	}
-
-	merr := meg.Wait()
-	return merr.ErrorOrNil()
 }
