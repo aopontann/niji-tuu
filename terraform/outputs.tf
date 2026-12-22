@@ -27,3 +27,12 @@ output "websub_secret_ids" {
   description = "Secret Manager secret IDs used by websub."
   value       = module.websub.secret_ids
 }
+
+output "new_video" {
+  description = "Publisher and subscriber environment settings."
+  value = local.new_video_enabled ? {
+    NEW_VIDEO_TOPIC         = google_pubsub_topic.new_video[0].id
+    NEW_VIDEO_PUSH_EMAIL    = google_service_account.new_video_push[0].email
+    NEW_VIDEO_PUSH_AUDIENCE = { for name, service in data.google_cloud_run_v2_service.subscriber : name => service.uri }
+  } : null
+}

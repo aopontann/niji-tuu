@@ -1,8 +1,6 @@
 package main
 
 import (
-	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -11,8 +9,7 @@ import (
 	"time"
 
 	"github.com/aopontann/niji-tuu/internal"
-	multierror "github.com/hashicorp/go-multierror"
-	"github.com/hashicorp/go-retryablehttp"
+	"github.com/aopontann/niji-tuu/internal/newvideo"
 	"github.com/jmoiron/sqlx"
 )
 
@@ -24,9 +21,9 @@ func main() {
 	mux.HandleFunc("POST /", func(w http.ResponseWriter, r *http.Request) {
 		var err error
 		if r.URL.Query().Get("mode") == "search" {
-			err = CheckNewVideoJobSearchMode()
+			err = CheckNewVideoJobSearchMode(newvideo.Publish)
 		} else {
-			err = CheckNewVideoJob()
+			err = CheckNewVideoJob(newvideo.Publish)
 		}
 		if err != nil {
 			slog.Error(err.Error())
@@ -53,7 +50,7 @@ func main() {
 	}
 }
 
-func CheckNewVideoJob() error {
+func CheckNewVideoJob(publish func([]string) error) error {
 	// 新着動画がアップロードの検知方法は以下
 	// DBに登録されているライバーの情報とYouTube Data APIから取得した情報を比較し
 	// ・　アップロード済みの動画の数
@@ -170,27 +167,11 @@ func CheckNewVideoJob() error {
 		return err
 	}
 	// 動画情報をDBに登録
-	err = SaveVideos(ConvertVideos(videos), tx)
-	if err != nil {
-		slog.Error(err.Error())
-		if rollbackErr := tx.Rollback(); rollbackErr != nil {
-			slog.Error(err.Error())
-		}
-		return err
-	}
-
-	// コミット
-	if commitErr := tx.Commit(); commitErr != nil {
-		slog.Error(commitErr.Error())
-		return commitErr
-	}
-
-	err = NewVideoWebHook(vids)
-	return err
+	return saveAndPublish(tx, ConvertVideos(videos), publish)
 }
 
 // CheckNewVideoJobSearchMode CheckNewVideoJobとは違いYoutube Data APIのSearchで新着動画を取得する
-func CheckNewVideoJobSearchMode() error {
+func CheckNewVideoJobSearchMode(publish func([]string) error) error {
 	yt, err := internal.NewYoutube(os.Getenv("YOUTUBE_API_KEY"))
 	if err != nil {
 		return err
@@ -211,6 +192,9 @@ func CheckNewVideoJobSearchMode() error {
 		return err
 	}
 
+	if len(notExistsID) == 0 {
+		return nil
+	}
 	videos, err := yt.Videos(notExistsID)
 	if err != nil {
 		return err
@@ -223,21 +207,7 @@ func CheckNewVideoJobSearchMode() error {
 	}
 
 	tx := db.MustBegin()
-	err = SaveVideos(ConvertVideos(videos), tx)
-	if err != nil {
-		slog.Error(err.Error())
-		if rollbackErr := tx.Rollback(); rollbackErr != nil {
-			slog.Error(err.Error())
-		}
-		return err
-	}
-	if commitErr := tx.Commit(); commitErr != nil {
-		slog.Error(commitErr.Error())
-		return commitErr
-	}
-
-	err = NewVideoWebHook(notExistsID)
-	return err
+	return saveAndPublish(tx, ConvertVideos(videos), publish)
 }
 
 // GetStatusChangedVtubers 動画数もしくはプレイリストのURLが変更されたvtuber情報を取得
@@ -405,44 +375,29 @@ func SaveVideos(videos []internal.Video, tx *sqlx.Tx) error {
 	return nil
 }
 
-// NewVideoWebHook 新しい動画がアップロードされた動画IDを含めたHTTPリクエストを送信
-func NewVideoWebHook(vids []string) error {
-	if len(vids) == 0 {
+func saveAndPublish(tx *sqlx.Tx, videos []internal.Video, publish func([]string) error) error {
+	if err := SaveVideos(videos, tx); err != nil {
+		if rollbackErr := tx.Rollback(); rollbackErr != nil {
+			slog.Error(rollbackErr.Error())
+		}
+		return err
+	}
+	return commitAndPublish(tx.Commit, videos, publish)
+}
+
+func commitAndPublish(commit func() error, videos []internal.Video, publish func([]string) error) error {
+	if err := commit(); err != nil {
+		return err
+	}
+	if len(videos) == 0 {
 		return nil
 	}
-	// 登録されたURLにリクエストを送信
-	// リクエストが失敗してもリトライするように
-	// どれかのリクエストが失敗しても、他のリクエストには影響が出ないように
-	vidsStr := strings.Join(vids, ",")
-	callbackUrls := []string{
-		os.Getenv("SONG_TASK_URL"),
-		os.Getenv("DISCORD_TASK_URL"),
+	ids := make([]string, len(videos))
+	for i, video := range videos {
+		ids[i] = video.ID
 	}
-
-	retryClient := retryablehttp.NewClient()
-	retryClient.RetryMax = 2
-
-	var meg multierror.Group
-
-	for _, url := range callbackUrls {
-		customURL := fmt.Sprintf("%s?v=%s", url, vidsStr)
-		meg.Go(func() error {
-			resp, err := retryClient.Post(customURL, "application/json", nil)
-			if err != nil {
-				slog.Error(err.Error())
-				return err
-			}
-			defer resp.Body.Close()
-			// keepAliveできずにコネクションが再利用されずに終了してしまうため、bodyを読みきる
-			// io.Discardは書き込んだバイトを全て捨てる
-			_, err = io.Copy(io.Discard, resp.Body)
-			if err != nil {
-				return err
-			}
-			return nil
-		})
+	if err := publish(ids); err != nil {
+		slog.Error("新着動画の Pub/Sub 発行に失敗しました", "video_ids", ids, "error", err)
 	}
-
-	merr := meg.Wait()
-	return merr.ErrorOrNil()
+	return nil
 }

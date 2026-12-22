@@ -61,3 +61,21 @@ variable "admin_token" {
     error_message = "admin_token must not be empty."
   }
 }
+
+variable "new_video" {
+  description = "Optional publisher service account email and map of existing Cloud Run service names to push paths."
+  type = object({
+    publisher_email = string
+    subscribers     = map(string)
+  })
+  default = null
+
+  validation {
+    condition = var.new_video == null ? true : (
+      endswith(var.new_video.publisher_email, ".gserviceaccount.com") &&
+      length(var.new_video.subscribers) > 0 &&
+      alltrue([for path in values(var.new_video.subscribers) : startswith(path, "/")])
+    )
+    error_message = "Specify a publisher service account email and at least one subscriber with an absolute path."
+  }
+}

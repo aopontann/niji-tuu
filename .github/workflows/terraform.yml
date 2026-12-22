@@ -95,6 +95,7 @@ jobs:
           TF_VAR_rss_bucket_name: ${{ vars.RSS_BUCKET_NAME }}
           TF_VAR_artifact_registry_repository_id: ${{ vars.ARTIFACT_REGISTRY_REPO || 'niji-tuu' }}
           TF_VAR_websub_service_name: ${{ vars.WEBSUB_SERVICE_NAME || 'niji-tuu-websub' }}
+          TF_VAR_new_video: ${{ vars.NEW_VIDEO || 'null' }}
           TF_VAR_admin_token: ${{ secrets.ADMIN_TOKEN }}
         run: terraform plan -input=false -out=tfplan
 

@@ -1,6 +1,6 @@
 # Terraform インフラ管理 (`niji-tuu`)
 
-Google Cloud 上の共有基盤（API 有効化・Artifact Registry）とサービス別モジュール（現在は `websub`）を単一の GCS ステートで管理する Terraform 構成です。公開リポジトリにプロジェクト ID やバケット名をハードコードせず、GitHub Actions の Variables / Secrets から注入します。
+Google Cloud 上の共有基盤（API 有効化・Artifact Registry）と新着動画配信・`websub` モジュールを単一の GCS ステートで管理する Terraform 構成です。公開リポジトリにプロジェクト ID やバケット名をハードコードせず、GitHub Actions の Variables / Secrets から注入します。
 
 ## 1. ディレクトリ構成と責務分離
 
@@ -8,6 +8,7 @@ Google Cloud 上の共有基盤（API 有効化・Artifact Registry）とサー�
 terraform/
 ├── backend.tf              # GCS バックエンド定義（バケット名は init 時に注入）
 ├── main.tf                 # API 有効化、共有 Artifact Registry、各モジュールの呼び出し
+├── new_video.tf            # 新着動画の Pub/Sub トピック、配信先、IAM（任意）
 ├── outputs.tf              # ルート出力（Cloud Run URL、動画 JSON 公開 URL、Secret ID 等）
 ├── providers.tf            # Google Cloud プロバイダ設定
 ├── variables.tf            # 入力変数とバリデーション
@@ -196,3 +197,26 @@ PR のマージを含む `main` への push 時に、変更パスに応じて各
 インフラとアプリの変更は別々の PR に分けます。先にインフラをマージし、`plan` の結果を確認してから **Actions > Terraform > Run workflow** で `main` と `action: apply` を選択します。手動実行では改めて `plan` を作成して適用します。`apply` の成功後にアプリをマージしてください。
 
 再デプロイする場合は **Actions > Deploy WebSub > Run workflow** で対象のブランチを選択します。
+
+## 新着動画の Pub/Sub 配信（任意）
+
+1. Terraform 実行用 SA に上記の権限に加えて Pub/Sub 管理権限（例 `roles/pubsub.admin`）を付与します。GitHub Actions の Repository variable `NEW_VIDEO` に次の JSON を設定します。ローカルでは同じ値を `TF_VAR_new_video` に設定します。
+
+   ```json
+   {
+     "publisher_email": "new-video@example-project.iam.gserviceaccount.com",
+     "subscribers": {
+       "song": "/song/pubsub",
+       "keyword": "/keyword/pubsub"
+     }
+   }
+   ```
+
+   `publisher_email` は新着チェックを実行する Cloud Run の実行 SA、`subscribers` のキーは同じプロジェクト・リージョン内の既存 Cloud Run サービス名です。実環境の値に置き換えてください。未設定時は配信リソースが削除対象になるため、有効化後は毎回同じ設定を渡します。
+2. plan を確認して apply し、`terraform output -json new_video` で設定値を取得します。Terraform は既存 Cloud Run の URI を参照し、専用の push SA に起動権限を付与します。
+3. 先に song と keyword をデプロイします。両方に `NEW_VIDEO_PUSH_EMAIL` と、各サービスに対応する `NEW_VIDEO_PUSH_AUDIENCE`（パスなしの URI）を設定します。専用 POST ルートは Google の ID トークンの署名・期限・発行元・宛先・確認済みメールを検証します。従来の `/song/check` と `/keyword/check` も利用できます。
+4. 最後に new_video に `NEW_VIDEO_TOPIC`（`projects/.../topics/new-video`）を設定してデプロイします。通常・検索とも DB 保存後に `{"video_ids":["id1","id2"]}` を一括発行します。配信先を増やすときは同じ認証と JSON 本文（ラッパーなし）に対応するサービスを用意し、`subscribers` に追加して apply します。
+
+発行失敗はログに記録し、アプリから再送しません。認証済みの受信処理はエラー時も動画 ID とエラーを記録して 204 を返します。失敗分は自動復旧されず、通信障害等で Pub/Sub が再配信した場合は重複処理される可能性があります。
+
+Terraform 1.7 以降では `terraform test -test-directory=tests/new_video` で、Google Cloud に接続せず配信の有効・無効と送信先の設定を確認できます。
