@@ -34,6 +34,9 @@
   - 新着動画があるか定期的にチェックする
   - あった場合はイベントを送信する
 
+- [video_relay](video_relay/README.md)
+  - TiDB に新規登録された動画の ID を5分ごとに song と keyword へ送信する
+
 - song
   - 歌動画関連
   - new_videoから受け取ったイベントから動画情報を取得し、歌動画かチェックする

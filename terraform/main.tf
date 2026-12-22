@@ -49,3 +49,14 @@ module "websub" {
     google_artifact_registry_repository.containers,
   ]
 }
+
+module "video_relay" {
+  source = "./modules/video_relay"
+
+  project_id       = var.project_id
+  region           = var.region
+  song_task_url    = var.song_task_url
+  discord_task_url = var.discord_task_url
+
+  depends_on = [google_project_service.apis, google_artifact_registry_repository.containers]
+}

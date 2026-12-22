@@ -1,6 +1,6 @@
 # Terraform インフラ管理 (`niji-tuu`)
 
-Google Cloud 上の共有基盤（API 有効化・Artifact Registry）とサービス別モジュール（現在は `websub`）を単一の GCS ステートで管理する Terraform 構成です。公開リポジトリにプロジェクト ID やバケット名をハードコードせず、GitHub Actions の Variables / Secrets から注入します。
+Google Cloud 上の共有基盤（API 有効化・Artifact Registry）とサービス別モジュール（`websub` と `video_relay`）を単一の GCS ステートで管理する Terraform 構成です。公開リポジトリにプロジェクト ID やバケット名をハードコードせず、GitHub Actions の Variables / Secrets から注入します。
 
 ## 1. ディレクトリ構成と責務分離
 
@@ -13,6 +13,7 @@ terraform/
 ├── variables.tf            # 入力変数とバリデーション
 ├── versions.tf             # Terraform >= 1.6.0 / hashicorp/google ~> 6.0
 └── modules/
+    ├── video_relay/        # Cloud Run、専用 SA、既存 DSN の参照権限、Cloud Scheduler
     └── websub/
         ├── main.tf         # GCS バケット、専用 SA、Secret Manager、Cloud Run v2、Cloud Tasks、Cloud Scheduler
         ├── outputs.tf
@@ -139,6 +140,10 @@ GitHub リポジトリの **Settings > Secrets and variables > Actions** に以�
 | 名前 | 必須 | 説明 |
 | --- | --- | --- |
 | `ADMIN_TOKEN` | 必須 | Cloud Scheduler から `/refresh`・`/subscribe` へ送信する Bearer トークン（ランダムな長い文字列を生成して設定） |
+| `SONG_TASK_URL` | 必須 | song の送信先（`/song/check` を含む） |
+| `DISCORD_TASK_URL` | 必須 | keyword の送信先（`/keyword/check` を含む） |
+
+[video_relay のデプロイ](../video_relay/README.md#デプロイ)には Secret Manager の既存の `DSN` が必要です。初回 apply 前に確認してください。
 
 ## 4. 初回デプロイ手順
 

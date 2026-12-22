@@ -46,6 +46,8 @@ jobs:
           WIF_SERVICE_ACCOUNT: ${{ vars.WIF_SERVICE_ACCOUNT }}
           RSS_BUCKET_NAME: ${{ vars.RSS_BUCKET_NAME }}
           ADMIN_TOKEN: ${{ secrets.ADMIN_TOKEN }}
+          DISCORD_TASK_URL: ${{ secrets.DISCORD_TASK_URL }}
+          SONG_TASK_URL: ${{ secrets.SONG_TASK_URL }}
         run: |
           set -euo pipefail
           missing=()
@@ -54,9 +56,11 @@ jobs:
               missing+=("vars.${key}")
             fi
           done
-          if [[ -z "${ADMIN_TOKEN:-}" ]]; then
-            missing+=("secrets.ADMIN_TOKEN")
-          fi
+          for key in ADMIN_TOKEN SONG_TASK_URL DISCORD_TASK_URL; do
+            if [[ -z "${!key:-}" ]]; then
+              missing+=("secrets.${key}")
+            fi
+          done
           if (( ${#missing[@]} > 0 )); then
             echo "::error::Missing required GitHub configuration: ${missing[*]}"
             exit 1
@@ -96,6 +100,8 @@ jobs:
           TF_VAR_artifact_registry_repository_id: ${{ vars.ARTIFACT_REGISTRY_REPO || 'niji-tuu' }}
           TF_VAR_websub_service_name: ${{ vars.WEBSUB_SERVICE_NAME || 'niji-tuu-websub' }}
           TF_VAR_admin_token: ${{ secrets.ADMIN_TOKEN }}
+          TF_VAR_discord_task_url: ${{ secrets.DISCORD_TASK_URL }}
+          TF_VAR_song_task_url: ${{ secrets.SONG_TASK_URL }}
         run: terraform plan -input=false -out=tfplan
 
       - name: Terraform apply
