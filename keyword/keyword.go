@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/aopontann/niji-tuu/internal"
+	"github.com/aopontann/niji-tuu/internal/newvideo"
 	"github.com/bwmarrin/discordgo"
 	"github.com/jmoiron/sqlx"
 	"google.golang.org/api/youtube/v3"
@@ -20,6 +21,7 @@ var db *sqlx.DB
 func main() {
 	db = internal.NewDB(os.Getenv("DSN"))
 	mux := http.NewServeMux()
+	mux.HandleFunc("POST /keyword/eventarc", newvideo.EventarcHandler(KeywordJob))
 	mux.HandleFunc("POST /keyword/check", func(w http.ResponseWriter, r *http.Request) {
 		vid := r.FormValue("v")
 		if vid == "" {
