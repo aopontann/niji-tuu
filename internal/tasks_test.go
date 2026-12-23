@@ -31,6 +31,12 @@ func TestTaskID(t *testing.T) {
 		{Video: youtube.Video{Id: "video-2"}, URL: base.URL, MinutesAgo: base.MinutesAgo},
 		{Video: base.Video, URL: "https://example.com/other", MinutesAgo: base.MinutesAgo},
 		{Video: base.Video, URL: base.URL, MinutesAgo: time.Minute},
+		{Video: youtube.Video{
+			Id: base.Video.Id,
+			LiveStreamingDetails: &youtube.VideoLiveStreamingDetails{
+				ScheduledStartTime: "2026-01-01T00:00:00Z",
+			},
+		}, URL: base.URL, MinutesAgo: base.MinutesAgo},
 	} {
 		if id == taskID(&change) {
 			t.Errorf("different notification produced the same task ID: %+v", change)
