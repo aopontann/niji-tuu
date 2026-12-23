@@ -1,99 +1,114 @@
 locals {
-  new_video_enabled = var.new_video != null
-  subscribers       = local.new_video_enabled ? var.new_video.subscribers : {}
+  eventarc_test_count = var.new_video_eventarc == null ? 0 : 1
 }
 
-resource "google_project_service" "pubsub" {
-  count = local.new_video_enabled ? 1 : 0
+resource "google_project_service" "eventarc_test" {
+  for_each = local.eventarc_test_count == 1 ? toset([
+    "pubsub.googleapis.com",
+    "eventarc.googleapis.com",
+    "eventarcpublishing.googleapis.com",
+    "logging.googleapis.com",
+  ]) : toset([])
 
   project            = var.project_id
-  service            = "pubsub.googleapis.com"
+  service            = each.key
   disable_on_destroy = false
 }
 
-resource "google_pubsub_topic" "new_video" {
-  count = local.new_video_enabled ? 1 : 0
+resource "google_pubsub_topic" "new_video_test" {
+  count = local.eventarc_test_count
 
   project = var.project_id
-  name    = "new-video"
+  name    = "new-video-eventarc-test"
 
-  depends_on = [google_project_service.pubsub]
+  depends_on = [google_project_service.eventarc_test]
 }
 
-resource "google_pubsub_topic_iam_member" "publisher" {
-  count = local.new_video_enabled ? 1 : 0
+resource "google_pubsub_topic_iam_member" "new_video_test" {
+  count = local.eventarc_test_count
 
   project = var.project_id
-  topic   = google_pubsub_topic.new_video[0].name
+  topic   = google_pubsub_topic.new_video_test[0].name
   role    = "roles/pubsub.publisher"
-  member  = "serviceAccount:${var.new_video.publisher_email}"
+  member  = "serviceAccount:${var.new_video_eventarc.publisher_email}"
 }
 
-resource "google_service_account" "new_video_push" {
-  count = local.new_video_enabled ? 1 : 0
+resource "google_service_account" "new_video_test" {
+  for_each = local.eventarc_test_count == 1 ? toset(["trigger", "receiver"]) : toset([])
 
-  project      = var.project_id
-  account_id   = "new-video-push"
-  display_name = "New video Pub/Sub push"
+  project    = var.project_id
+  account_id = "new-video-test-${each.key}"
 
   depends_on = [google_project_service.apis]
 }
 
-resource "google_service_account_iam_member" "pubsub_token_creator" {
-  count = local.new_video_enabled ? 1 : 0
+resource "google_cloud_run_v2_service" "new_video_test" {
+  count = local.eventarc_test_count
 
-  service_account_id = google_service_account.new_video_push[0].name
+  project             = var.project_id
+  name                = "new-video-eventarc-test"
+  location            = var.region
+  ingress             = "INGRESS_TRAFFIC_INTERNAL_ONLY"
+  deletion_protection = false
+
+  template {
+    service_account = google_service_account.new_video_test["receiver"].email
+
+    containers {
+      image = var.new_video_eventarc.receiver_image
+    }
+  }
+}
+
+resource "google_cloud_run_v2_service_iam_member" "new_video_test" {
+  count = local.eventarc_test_count
+
+  project  = var.project_id
+  location = var.region
+  name     = google_cloud_run_v2_service.new_video_test[0].name
+  role     = "roles/run.invoker"
+  member   = "serviceAccount:${google_service_account.new_video_test["trigger"].email}"
+}
+
+resource "google_service_account_iam_member" "new_video_test_token" {
+  count = local.eventarc_test_count
+
+  service_account_id = google_service_account.new_video_test["trigger"].name
   role               = "roles/iam.serviceAccountTokenCreator"
   member             = "serviceAccount:service-${data.google_project.current.number}@gcp-sa-pubsub.iam.gserviceaccount.com"
 
-  depends_on = [google_pubsub_topic.new_video]
+  depends_on = [google_pubsub_topic.new_video_test]
 }
 
-data "google_cloud_run_v2_service" "subscriber" {
-  for_each = local.subscribers
+resource "google_eventarc_trigger" "new_video_test" {
+  count = local.eventarc_test_count
 
-  project  = var.project_id
-  location = var.region
-  name     = each.key
-}
+  project         = var.project_id
+  name            = "new-video-eventarc-test"
+  location        = var.region
+  service_account = google_service_account.new_video_test["trigger"].email
 
-resource "google_cloud_run_v2_service_iam_member" "new_video_invoker" {
-  for_each = data.google_cloud_run_v2_service.subscriber
-
-  project  = var.project_id
-  location = var.region
-  name     = each.value.name
-  role     = "roles/run.invoker"
-  member   = "serviceAccount:${google_service_account.new_video_push[0].email}"
-}
-
-resource "google_pubsub_subscription" "new_video" {
-  for_each = data.google_cloud_run_v2_service.subscriber
-
-  project              = var.project_id
-  name                 = "new-video-${each.key}"
-  topic                = google_pubsub_topic.new_video[0].id
-  ack_deadline_seconds = 300
-
-  expiration_policy {
-    ttl = ""
+  matching_criteria {
+    attribute = "type"
+    value     = "google.cloud.pubsub.topic.v1.messagePublished"
   }
 
-  push_config {
-    push_endpoint = "${each.value.uri}${local.subscribers[each.key]}"
-
-    oidc_token {
-      service_account_email = google_service_account.new_video_push[0].email
-      audience              = each.value.uri
+  transport {
+    pubsub {
+      topic = google_pubsub_topic.new_video_test[0].id
     }
+  }
 
-    no_wrapper {
-      write_metadata = false
+  destination {
+    cloud_run_service {
+      service = google_cloud_run_v2_service.new_video_test[0].name
+      region  = var.region
+      path    = "/"
     }
   }
 
   depends_on = [
-    google_cloud_run_v2_service_iam_member.new_video_invoker,
-    google_service_account_iam_member.pubsub_token_creator,
+    google_cloud_run_v2_service_iam_member.new_video_test,
+    google_service_account_iam_member.new_video_test_token,
   ]
 }

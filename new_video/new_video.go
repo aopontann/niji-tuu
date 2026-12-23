@@ -1,6 +1,8 @@
 package main
 
 import (
+	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -10,6 +12,8 @@ import (
 
 	"github.com/aopontann/niji-tuu/internal"
 	"github.com/aopontann/niji-tuu/internal/newvideo"
+	multierror "github.com/hashicorp/go-multierror"
+	"github.com/hashicorp/go-retryablehttp"
 	"github.com/jmoiron/sqlx"
 )
 
@@ -21,9 +25,9 @@ func main() {
 	mux.HandleFunc("POST /", func(w http.ResponseWriter, r *http.Request) {
 		var err error
 		if r.URL.Query().Get("mode") == "search" {
-			err = CheckNewVideoJobSearchMode(newvideo.Publish)
+			err = CheckNewVideoJobSearchMode()
 		} else {
-			err = CheckNewVideoJob(newvideo.Publish)
+			err = CheckNewVideoJob()
 		}
 		if err != nil {
 			slog.Error(err.Error())
@@ -50,7 +54,7 @@ func main() {
 	}
 }
 
-func CheckNewVideoJob(publish func([]string) error) error {
+func CheckNewVideoJob() error {
 	// 新着動画がアップロードの検知方法は以下
 	// DBに登録されているライバーの情報とYouTube Data APIから取得した情報を比較し
 	// ・　アップロード済みの動画の数
@@ -167,11 +171,26 @@ func CheckNewVideoJob(publish func([]string) error) error {
 		return err
 	}
 	// 動画情報をDBに登録
-	return saveAndPublish(tx, ConvertVideos(videos), publish)
+	err = SaveVideos(ConvertVideos(videos), tx)
+	if err != nil {
+		slog.Error(err.Error())
+		if rollbackErr := tx.Rollback(); rollbackErr != nil {
+			slog.Error(err.Error())
+		}
+		return err
+	}
+
+	// コミット
+	if commitErr := tx.Commit(); commitErr != nil {
+		slog.Error(commitErr.Error())
+		return commitErr
+	}
+
+	return notifyNewVideos(vids, newvideo.Publish)
 }
 
 // CheckNewVideoJobSearchMode CheckNewVideoJobとは違いYoutube Data APIのSearchで新着動画を取得する
-func CheckNewVideoJobSearchMode(publish func([]string) error) error {
+func CheckNewVideoJobSearchMode() error {
 	yt, err := internal.NewYoutube(os.Getenv("YOUTUBE_API_KEY"))
 	if err != nil {
 		return err
@@ -192,9 +211,6 @@ func CheckNewVideoJobSearchMode(publish func([]string) error) error {
 		return err
 	}
 
-	if len(notExistsID) == 0 {
-		return nil
-	}
 	videos, err := yt.Videos(notExistsID)
 	if err != nil {
 		return err
@@ -207,7 +223,20 @@ func CheckNewVideoJobSearchMode(publish func([]string) error) error {
 	}
 
 	tx := db.MustBegin()
-	return saveAndPublish(tx, ConvertVideos(videos), publish)
+	err = SaveVideos(ConvertVideos(videos), tx)
+	if err != nil {
+		slog.Error(err.Error())
+		if rollbackErr := tx.Rollback(); rollbackErr != nil {
+			slog.Error(err.Error())
+		}
+		return err
+	}
+	if commitErr := tx.Commit(); commitErr != nil {
+		slog.Error(commitErr.Error())
+		return commitErr
+	}
+
+	return notifyNewVideos(notExistsID, newvideo.Publish)
 }
 
 // GetStatusChangedVtubers 動画数もしくはプレイリストのURLが変更されたvtuber情報を取得
@@ -375,29 +404,62 @@ func SaveVideos(videos []internal.Video, tx *sqlx.Tx) error {
 	return nil
 }
 
-func saveAndPublish(tx *sqlx.Tx, videos []internal.Video, publish func([]string) error) error {
-	if err := SaveVideos(videos, tx); err != nil {
-		if rollbackErr := tx.Rollback(); rollbackErr != nil {
-			slog.Error(rollbackErr.Error())
-		}
-		return err
-	}
-	return commitAndPublish(tx.Commit, videos, publish)
-}
-
-func commitAndPublish(commit func() error, videos []internal.Video, publish func([]string) error) error {
-	if err := commit(); err != nil {
-		return err
-	}
-	if len(videos) == 0 {
+// NewVideoWebHook 新しい動画がアップロードされた動画IDを含めたHTTPリクエストを送信
+func NewVideoWebHook(vids []string) error {
+	if len(vids) == 0 {
 		return nil
 	}
-	ids := make([]string, len(videos))
-	for i, video := range videos {
-		ids[i] = video.ID
+	// 登録されたURLにリクエストを送信
+	// リクエストが失敗してもリトライするように
+	// どれかのリクエストが失敗しても、他のリクエストには影響が出ないように
+	vidsStr := strings.Join(vids, ",")
+	callbackUrls := []string{
+		os.Getenv("SONG_TASK_URL"),
+		os.Getenv("DISCORD_TASK_URL"),
 	}
-	if err := publish(ids); err != nil {
-		slog.Error("新着動画の Pub/Sub 発行に失敗しました", "video_ids", ids, "error", err)
+
+	retryClient := retryablehttp.NewClient()
+	retryClient.RetryMax = 2
+
+	var meg multierror.Group
+
+	for _, url := range callbackUrls {
+		customURL := fmt.Sprintf("%s?v=%s", url, vidsStr)
+		meg.Go(func() error {
+			resp, err := retryClient.Post(customURL, "application/json", nil)
+			if err != nil {
+				slog.Error(err.Error())
+				return err
+			}
+			defer resp.Body.Close()
+			// keepAliveできずにコネクションが再利用されずに終了してしまうため、bodyを読みきる
+			// io.Discardは書き込んだバイトを全て捨てる
+			_, err = io.Copy(io.Discard, resp.Body)
+			if err != nil {
+				return err
+			}
+			return nil
+		})
 	}
-	return nil
+
+	merr := meg.Wait()
+	return merr.ErrorOrNil()
+}
+
+func notifyNewVideos(ids []string, publish func(string, []string) error) error {
+	topic := os.Getenv("NEW_VIDEO_TOPIC")
+	if topic == "" || len(ids) == 0 {
+		return NewVideoWebHook(ids)
+	}
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if err := publish(topic, ids); err != nil {
+			slog.Error("新着動画の Pub/Sub 発行に失敗しました", "video_ids", ids, "error", err)
+		}
+	}()
+	err := NewVideoWebHook(ids)
+	<-done
+	return err
 }

@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/aopontann/niji-tuu/internal"
-	"github.com/aopontann/niji-tuu/internal/newvideo"
 	"github.com/bwmarrin/discordgo"
 	"github.com/jmoiron/sqlx"
 	"google.golang.org/api/youtube/v3"
@@ -32,7 +31,6 @@ var db *sqlx.DB
 func main() {
 	db = internal.NewDB(os.Getenv("DSN"))
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /song/pubsub", newvideo.PushHandler(SongJob))
 	mux.HandleFunc("POST /song/check", func(w http.ResponseWriter, r *http.Request) {
 		vid := r.FormValue("v")
 		if vid == "" {

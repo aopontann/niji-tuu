@@ -62,20 +62,19 @@ variable "admin_token" {
   }
 }
 
-variable "new_video" {
-  description = "Optional publisher service account email and map of existing Cloud Run service names to push paths."
+variable "new_video_eventarc" {
+  description = "Opt in to the new-video Eventarc test with the publisher's runtime account and the test receiver image."
   type = object({
     publisher_email = string
-    subscribers     = map(string)
+    receiver_image  = string
   })
   default = null
 
   validation {
-    condition = var.new_video == null ? true : (
-      endswith(var.new_video.publisher_email, ".gserviceaccount.com") &&
-      length(var.new_video.subscribers) > 0 &&
-      alltrue([for path in values(var.new_video.subscribers) : startswith(path, "/")])
+    condition = var.new_video_eventarc == null ? true : (
+      endswith(var.new_video_eventarc.publisher_email, ".gserviceaccount.com") &&
+      length(trimspace(var.new_video_eventarc.receiver_image)) > 0
     )
-    error_message = "Specify a publisher service account email and at least one subscriber with an absolute path."
+    error_message = "Set the publisher service account email and receiver image URI."
   }
 }

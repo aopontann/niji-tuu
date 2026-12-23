@@ -2,6 +2,8 @@ package main
 
 import (
 	"log"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"testing"
 	"time"
@@ -242,7 +244,20 @@ func TestSaveVideos(t *testing.T) {
 	}
 }
 
+func stubNotifications(t *testing.T) {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(server.Close)
+	t.Setenv("NEW_VIDEO_TOPIC", "")
+	t.Setenv("SONG_TASK_URL", server.URL)
+	t.Setenv("DISCORD_TASK_URL", server.URL)
+}
+
 func TestCheckNewVideoJob(t *testing.T) {
+	stubNotifications(t)
+
 	// 実際のAPIを叩いていて時間によって取得データが変わるため、最新のデータに書き換えてテストをすること
 	tests := []struct {
 		name          string
@@ -280,7 +295,7 @@ func TestCheckNewVideoJob(t *testing.T) {
 			if err := internal.SetUp(db, test.PrepareTables); err != nil {
 				t.Error(err)
 			}
-			err := CheckNewVideoJob(func([]string) error { return nil })
+			err := CheckNewVideoJob()
 			if err != nil {
 				t.Error(err)
 			}
@@ -289,7 +304,9 @@ func TestCheckNewVideoJob(t *testing.T) {
 }
 
 func TestCheckNewVideoJobSearchMode(t *testing.T) {
-	err := CheckNewVideoJobSearchMode(func([]string) error { return nil })
+	stubNotifications(t)
+
+	err := CheckNewVideoJobSearchMode()
 	if err != nil {
 		t.Error(err)
 	}
