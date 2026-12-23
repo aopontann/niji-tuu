@@ -3,11 +3,46 @@ package internal
 import (
 	"encoding/json"
 	"os"
+	"regexp"
 	"testing"
 	"time"
 
 	"google.golang.org/api/youtube/v3"
 )
+
+func TestTaskID(t *testing.T) {
+	base := TaskInfo{
+		Video:      youtube.Video{Id: "video-1"},
+		URL:        "https://example.com/notify",
+		MinutesAgo: time.Hour,
+	}
+	id := taskID(&base)
+	if !regexp.MustCompile(`^[0-9a-f]{64}$`).MatchString(id) {
+		t.Fatalf("invalid task ID format: %q", id)
+	}
+	if id != taskID(&TaskInfo{
+		Video:      youtube.Video{Id: "video-1"},
+		URL:        "https://example.com/notify",
+		MinutesAgo: time.Hour,
+	}) {
+		t.Error("same notification produced different task IDs")
+	}
+	for _, change := range []TaskInfo{
+		{Video: youtube.Video{Id: "video-2"}, URL: base.URL, MinutesAgo: base.MinutesAgo},
+		{Video: base.Video, URL: "https://example.com/other", MinutesAgo: base.MinutesAgo},
+		{Video: base.Video, URL: base.URL, MinutesAgo: time.Minute},
+		{Video: youtube.Video{
+			Id: base.Video.Id,
+			LiveStreamingDetails: &youtube.VideoLiveStreamingDetails{
+				ScheduledStartTime: "2026-01-01T00:00:00Z",
+			},
+		}, URL: base.URL, MinutesAgo: base.MinutesAgo},
+	} {
+		if id == taskID(&change) {
+			t.Errorf("different notification produced the same task ID: %+v", change)
+		}
+	}
+}
 
 func TestCreateTask(t *testing.T) {
 	// videos := loadTestVideos(t)
