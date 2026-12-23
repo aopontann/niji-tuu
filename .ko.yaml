@@ -12,3 +12,12 @@ builds:
       - -trimpath
     ldflags:
       - -s -w
+  - id: keyword
+    dir: .
+    main: ./keyword
+    env:
+      - CGO_ENABLED=0
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w

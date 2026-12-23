@@ -1,0 +1,85 @@
+name: Deploy Keyword
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: deploy-keyword-prod
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Build with ko and update Cloud Run image
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate required variables
+        env:
+          GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+          WIF_PROVIDER: ${{ vars.WIF_PROVIDER }}
+          WIF_SERVICE_ACCOUNT: ${{ vars.WIF_SERVICE_ACCOUNT }}
+        run: |
+          set -euo pipefail
+          missing=()
+          for key in GCP_PROJECT_ID WIF_PROVIDER WIF_SERVICE_ACCOUNT; do
+            if [[ -z "${!key:-}" ]]; then
+              missing+=("vars.${key}")
+            fi
+          done
+          if (( ${#missing[@]} > 0 )); then
+            echo "::error::Missing required GitHub Variables: ${missing[*]}"
+            exit 1
+          fi
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.25.3"
+          cache-dependency-path: go.sum
+
+      - name: Run go vet for keyword
+        run: go vet ./keyword
+
+      - name: Authenticate to Google Cloud
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.WIF_PROVIDER }}
+          service_account: ${{ vars.WIF_SERVICE_ACCOUNT }}
+
+      - name: Set up gcloud CLI
+        uses: google-github-actions/setup-gcloud@v2
+
+      - name: Configure Docker authentication for Artifact Registry
+        env:
+          REGION: ${{ vars.GCP_REGION || 'asia-northeast1' }}
+        run: gcloud auth configure-docker "${REGION}-docker.pkg.dev" --quiet
+
+      - name: Set up ko
+        uses: ko-build/setup-ko@v0.8
+
+      - name: Build image with ko and update Cloud Run service
+        env:
+          PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+          REGION: ${{ vars.GCP_REGION || 'asia-northeast1' }}
+          AR_REPO: ${{ vars.ARTIFACT_REGISTRY_REPO || 'niji-tuu' }}
+          SERVICE_NAME: ${{ vars.KEYWORD_SERVICE_NAME || 'keyword' }}
+        run: |
+          set -euo pipefail
+          export KO_DOCKER_REPO="${REGION}-docker.pkg.dev/${PROJECT_ID}/${AR_REPO}/${SERVICE_NAME}"
+          IMAGE="$(ko build --bare ./keyword)"
+          echo "Built image: ${IMAGE}"
+          gcloud run services update "${SERVICE_NAME}" \
+            --project "${PROJECT_ID}" \
+            --region "${REGION}" \
+            --image "${IMAGE}" \
+            --quiet
