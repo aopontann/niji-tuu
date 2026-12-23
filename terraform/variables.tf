@@ -61,3 +61,20 @@ variable "admin_token" {
     error_message = "admin_token must not be empty."
   }
 }
+
+variable "new_video_eventarc" {
+  description = "Opt in to the new-video Eventarc test with the publisher's runtime account and the test receiver image."
+  type = object({
+    publisher_email = string
+    receiver_image  = string
+  })
+  default = null
+
+  validation {
+    condition = var.new_video_eventarc == null ? true : (
+      endswith(var.new_video_eventarc.publisher_email, ".gserviceaccount.com") &&
+      length(trimspace(var.new_video_eventarc.receiver_image)) > 0
+    )
+    error_message = "Set the publisher service account email and receiver image URI."
+  }
+}

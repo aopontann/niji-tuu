@@ -1,6 +1,6 @@
 # Terraform インフラ管理 (`niji-tuu`)
 
-Google Cloud 上の共有基盤（API 有効化・Artifact Registry）とサービス別モジュール（現在は `websub`）を単一の GCS ステートで管理する Terraform 構成です。公開リポジトリにプロジェクト ID やバケット名をハードコードせず、GitHub Actions の Variables / Secrets から注入します。
+Google Cloud 上の共有基盤（API 有効化・Artifact Registry）と新着動画の Eventarc テスト・`websub` モジュールを単一の GCS ステートで管理する Terraform 構成です。公開リポジトリにプロジェクト ID やバケット名をハードコードせず、GitHub Actions の Variables / Secrets から注入します。
 
 ## 1. ディレクトリ構成と責務分離
 
@@ -8,6 +8,7 @@ Google Cloud 上の共有基盤（API 有効化・Artifact Registry）とサー�
 terraform/
 ├── backend.tf              # GCS バックエンド定義（バケット名は init 時に注入）
 ├── main.tf                 # API 有効化、共有 Artifact Registry、各モジュールの呼び出し
+├── new_video.tf            # 新着動画の Eventarc テスト（任意）
 ├── outputs.tf              # ルート出力（Cloud Run URL、動画 JSON 公開 URL、Secret ID 等）
 ├── providers.tf            # Google Cloud プロバイダ設定
 ├── variables.tf            # 入力変数とバリデーション
@@ -196,3 +197,34 @@ PR のマージを含む `main` への push 時に、変更パスに応じて各
 インフラとアプリの変更は別々の PR に分けます。先にインフラをマージし、`plan` の結果を確認してから **Actions > Terraform > Run workflow** で `main` と `action: apply` を選択します。手動実行では改めて `plan` を作成して適用します。`apply` の成功後にアプリをマージしてください。
 
 再デプロイする場合は **Actions > Deploy WebSub > Run workflow** で対象のブランチを選択します。
+
+## 新着動画の Eventarc テスト（任意）
+
+通常・検索とも DB コミット後に従来の Webhook を実行します。新着チェックの Cloud Run に `NEW_VIDEO_TOPIC` を設定すると、同じ ID を `{"video_ids":["id1","id2"]}` にまとめて並行発行します。専用トピックから Eventarc Standard が非公開の `new-video-eventarc-test` だけに配信します。受信側は CloudEvent の ID と動画 ID をログに記録します。
+
+### 有効化
+
+1. 共有 Artifact Registry の作成後、リポジトリのルートで受信イメージをビルドして push します。上記の `PROJECT_ID` と `REGION`、実際のリポジトリ名を使用します。実行者には Artifact Registry への書き込み権限が必要です。
+
+   ```bash
+   export AR_REPO=niji-tuu
+   gcloud auth configure-docker "${REGION}-docker.pkg.dev"
+   export KO_DOCKER_REPO="${REGION}-docker.pkg.dev/${PROJECT_ID}/${AR_REPO}/new-video-eventarc-test"
+   ko build --bare --platform=linux/amd64 ./new_video_eventarc_test
+   ```
+
+2. Terraform 実行用 SA に上記に加えて Pub/Sub と Eventarc の管理権限（例 `roles/pubsub.admin`、`roles/eventarc.admin`）を付与します。GitHub Actions の Repository variable `NEW_VIDEO_EVENTARC` に次の JSON を設定します。発行元には既存の新着チェックの実行 SA、イメージには手順 1 の出力を指定します。ローカルでは同じ JSON を `TF_VAR_new_video_eventarc` に設定します。
+
+   ```json
+   {
+     "publisher_email": "new-video@example-project.iam.gserviceaccount.com",
+     "receiver_image": "asia-northeast1-docker.pkg.dev/example-project/niji-tuu/new-video-eventarc-test@sha256:..."
+   }
+   ```
+
+3. plan を確認して apply します。Terraform が受信サービスをデプロイし、トリガー用 SA に起動権限を付与します。初回に Eventarc サービスエージェントの権限反映待ちで失敗した場合は、数分後に再実行します。受信イメージの更新時は新しいダイジェストを指定して再適用します。
+4. トリガーが有効になったら、新着チェックの Cloud Run に Terraform 出力 `new_video_eventarc_topic`（`projects/PROJECT_ID/topics/new-video-eventarc-test`）を `NEW_VIDEO_TOPIC` として設定し、新版をデプロイします。`SONG_TASK_URL` と `DISCORD_TASK_URL` も引き続き設定します。新着検知後、受信サービスのログで `event_id` と `video_ids` を確認できます。
+
+新着チェックは Webhook と Pub/Sub 発行の両方が完了するまで待ちます。発行には 15 秒のタイムアウトを設け、失敗時は動画 ID とエラーを記録します。Webhook のリトライとエラー応答は従来通りです。Eventarc による再配信で同じイベントが複数回ログに残ることがあります。
+
+停止時は先に発行元から `NEW_VIDEO_TOPIC` を外します。テスト用リソースも削除する場合は `NEW_VIDEO_EVENTARC` を外して plan を確認し、apply します。Terraform 1.7 以降では `terraform test -test-directory=tests/new_video` で有効・無効の両構成をモック検証できます。

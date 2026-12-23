@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/aopontann/niji-tuu/internal"
+	"github.com/aopontann/niji-tuu/internal/newvideo"
 	multierror "github.com/hashicorp/go-multierror"
 	"github.com/hashicorp/go-retryablehttp"
 	"github.com/jmoiron/sqlx"
@@ -185,8 +186,7 @@ func CheckNewVideoJob() error {
 		return commitErr
 	}
 
-	err = NewVideoWebHook(vids)
-	return err
+	return notifyNewVideos(vids, newvideo.Publish)
 }
 
 // CheckNewVideoJobSearchMode CheckNewVideoJobとは違いYoutube Data APIのSearchで新着動画を取得する
@@ -236,8 +236,7 @@ func CheckNewVideoJobSearchMode() error {
 		return commitErr
 	}
 
-	err = NewVideoWebHook(notExistsID)
-	return err
+	return notifyNewVideos(notExistsID, newvideo.Publish)
 }
 
 // GetStatusChangedVtubers 動画数もしくはプレイリストのURLが変更されたvtuber情報を取得
@@ -445,4 +444,22 @@ func NewVideoWebHook(vids []string) error {
 
 	merr := meg.Wait()
 	return merr.ErrorOrNil()
+}
+
+func notifyNewVideos(ids []string, publish func(string, []string) error) error {
+	topic := os.Getenv("NEW_VIDEO_TOPIC")
+	if topic == "" || len(ids) == 0 {
+		return NewVideoWebHook(ids)
+	}
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if err := publish(topic, ids); err != nil {
+			slog.Error("新着動画の Pub/Sub 発行に失敗しました", "video_ids", ids, "error", err)
+		}
+	}()
+	err := NewVideoWebHook(ids)
+	<-done
+	return err
 }

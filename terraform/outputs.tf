@@ -27,3 +27,8 @@ output "websub_secret_ids" {
   description = "Secret Manager secret IDs used by websub."
   value       = module.websub.secret_ids
 }
+
+output "new_video_eventarc_topic" {
+  description = "NEW_VIDEO_TOPIC for the existing new_video service."
+  value       = one(google_pubsub_topic.new_video_test[*].id)
+}
