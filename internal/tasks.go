@@ -2,6 +2,7 @@ package internal
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"log/slog"
 	"os"
@@ -42,6 +43,11 @@ func NewTask() (*Task, error) {
 	}, nil
 }
 
+func taskID(info *TaskInfo) string {
+	sum := sha256.Sum256([]byte(info.URL + "\x00" + info.Video.Id + "\x00" + info.MinutesAgo.String()))
+	return fmt.Sprintf("%x", sum)
+}
+
 // 動画開始時刻の 〇分前 に指定のURLにHTTPリクエストを送るタスクを作成
 // 指定されたURLには 動画ID が付属される
 func (t *Task) Create(info *TaskInfo) error {
@@ -64,9 +70,11 @@ func (t *Task) Create(info *TaskInfo) error {
 		}
 	}
 
+	parent := fmt.Sprintf("projects/%s/locations/%s/queues/%s", t.projectID, t.locationID, info.QueueID)
 	req := &taskspb.CreateTaskRequest{
-		Parent: fmt.Sprintf("projects/%s/locations/%s/queues/%s", t.projectID, t.locationID, info.QueueID),
+		Parent: parent,
 		Task: &taskspb.Task{
+			Name: fmt.Sprintf("%s/tasks/%s", parent, taskID(info)),
 			MessageType: &taskspb.Task_HttpRequest{
 				HttpRequest: &taskspb.HttpRequest{
 					HttpMethod: taskspb.HttpMethod_POST,
