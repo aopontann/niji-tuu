@@ -1,12 +1,11 @@
 package main
 
 import (
-	"encoding/json"
-	"errors"
-	"io"
 	"log/slog"
 	"net/http"
 	"os"
+
+	"github.com/aopontann/niji-tuu/internal/newvideo"
 )
 
 const messagePublished = "google.cloud.pubsub.topic.v1.messagePublished"
@@ -32,7 +31,7 @@ func receive(logger *slog.Logger) http.HandlerFunc {
 			http.Error(w, "expected a Pub/Sub CloudEvent", http.StatusBadRequest)
 			return
 		}
-		ids, err := videoIDs(http.MaxBytesReader(w, r.Body, 16<<20))
+		ids, err := newvideo.DecodeEventarc(http.MaxBytesReader(w, r.Body, 16<<20))
 		if err != nil {
 			logger.Error("invalid new video event", "event_id", id, "error", err)
 		} else {
@@ -40,25 +39,4 @@ func receive(logger *slog.Logger) http.HandlerFunc {
 		}
 		w.WriteHeader(http.StatusNoContent)
 	}
-}
-
-func videoIDs(body io.Reader) ([]string, error) {
-	var envelope struct {
-		Message struct {
-			Data []byte `json:"data"`
-		} `json:"message"`
-	}
-	if err := json.NewDecoder(body).Decode(&envelope); err != nil {
-		return nil, err
-	}
-	var batch struct {
-		IDs []string `json:"video_ids"`
-	}
-	if err := json.Unmarshal(envelope.Message.Data, &batch); err != nil {
-		return nil, err
-	}
-	if len(batch.IDs) == 0 {
-		return nil, errors.New("empty video_ids")
-	}
-	return batch.IDs, nil
 }

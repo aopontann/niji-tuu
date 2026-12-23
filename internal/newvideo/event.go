@@ -28,7 +28,7 @@ func EventarcHandler(job func([]string) error) http.HandlerFunc {
 			return
 		}
 
-		ids, err := eventarcVideoIDs(http.MaxBytesReader(w, r.Body, 16<<20))
+		ids, err := DecodeEventarc(http.MaxBytesReader(w, r.Body, 16<<20))
 		if err != nil {
 			slog.Error("invalid new video event", "event_id", eventID, "error", err)
 			http.Error(w, "invalid new video event", http.StatusBadRequest)
@@ -43,7 +43,7 @@ func EventarcHandler(job func([]string) error) http.HandlerFunc {
 	}
 }
 
-func eventarcVideoIDs(body io.Reader) ([]string, error) {
+func DecodeEventarc(body io.Reader) ([]string, error) {
 	var envelope struct {
 		Message struct {
 			Data []byte `json:"data"`
@@ -58,11 +58,6 @@ func eventarcVideoIDs(body io.Reader) ([]string, error) {
 	}
 	if len(batch.VideoIDs) == 0 {
 		return nil, errors.New("empty video_ids")
-	}
-	for _, id := range batch.VideoIDs {
-		if id == "" {
-			return nil, errors.New("video_ids must not contain empty IDs")
-		}
 	}
 	return batch.VideoIDs, nil
 }

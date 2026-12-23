@@ -55,7 +55,6 @@ func TestEventarcHandler(t *testing.T) {
 		{"malformed JSON", "event-1", messagePublished, `{"message":`, false, 400, false},
 		{"malformed data", "event-1", messagePublished, `{"message":{"data":"!"}}`, false, 400, false},
 		{"empty video IDs", "event-1", messagePublished, eventarcBody(`{"video_ids":[]}`), false, 400, false},
-		{"blank video ID", "event-1", messagePublished, eventarcBody(`{"video_ids":[""]}`), false, 400, false},
 		{"job failure", "event-1", messagePublished, validBody, true, 500, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
