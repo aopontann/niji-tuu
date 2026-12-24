@@ -12,18 +12,18 @@ import (
 
 func TestNotifyNewVideos(t *testing.T) {
 	ids := []string{"a", "b"}
-	const topic = "projects/example/topics/new-video-eventarc-test"
+	const topic = "projects/example/topics/new-video"
 	for _, tc := range []struct {
-		name, topic                        string
-		ids                                []string
-		failWebhook, failPublish           bool
-		wantSong, wantDiscord, wantPublish int32
+		name, topic              string
+		ids                      []string
+		failWebhook, failPublish bool
+		wantSong, wantPublish    int32
 	}{
-		{"legacy only", "", ids, false, false, 1, 1, 0},
-		{"empty batch", topic, nil, false, false, 0, 0, 0},
-		{"parallel", topic, ids, false, false, 1, 1, 1},
-		{"publish failure", topic, ids, false, true, 1, 1, 1},
-		{"webhook failure", topic, ids, true, false, 3, 1, 1},
+		{"song only", "", ids, false, false, 1, 0},
+		{"empty batch", topic, nil, false, false, 0, 0},
+		{"parallel", topic, ids, false, false, 1, 1},
+		{"publish failure", topic, ids, false, true, 1, 1},
+		{"webhook failure", topic, ids, true, false, 3, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var song, discord, published atomic.Int32
@@ -74,7 +74,7 @@ func TestNotifyNewVideos(t *testing.T) {
 				}
 				return nil
 			})
-			if (err != nil) != tc.failWebhook || song.Load() != tc.wantSong || discord.Load() != tc.wantDiscord || published.Load() != tc.wantPublish {
+			if (err != nil) != tc.failWebhook || song.Load() != tc.wantSong || discord.Load() != 0 || published.Load() != tc.wantPublish {
 				t.Fatalf("error=%v song=%d discord=%d publish=%d", err, song.Load(), discord.Load(), published.Load())
 			}
 		})

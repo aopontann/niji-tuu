@@ -415,7 +415,7 @@ func NewVideoWebHook(vids []string) error {
 	vidsStr := strings.Join(vids, ",")
 	callbackUrls := []string{
 		os.Getenv("SONG_TASK_URL"),
-		os.Getenv("DISCORD_TASK_URL"),
+		// os.Getenv("DISCORD_TASK_URL"),
 	}
 
 	retryClient := retryablehttp.NewClient()
