@@ -232,10 +232,7 @@ func ClassifyAndFilter(raw RawVideo, channelName string, now time.Time) (Video, 
 		v.ConcurrentViewers = cloneUint64Ptr(raw.ConcurrentViewers)
 	}
 
-	if !ShouldKeep(v, now) {
-		return Video{}, false
-	}
-	return v, true
+	return v, ShouldKeep(v, now)
 }
 
 // ShouldKeep applies the retention window rules to an already-classified Video.

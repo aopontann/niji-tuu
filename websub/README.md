@@ -13,6 +13,8 @@ YouTube の WebSub（PubSubHubbub）通知を受信し、配信中・配信予�
 
 ## 公開データと更新
 
+ワーカーは YouTube API の取得成功後、登録チャンネルの公開動画を JSON の保持期間にかかわらず `streams` に保存します。日時は UTC です。照会した ID のうち公開動画として返らなかったものは削除します。DB 更新に失敗したタスクは JSON を更新せず失敗します。
+
 正規 URL は <https://storage.googleapis.com/niji-tuu-streams/v1/videos.json>。`description` は先頭最大500文字で、`tags` は公開しません。全キー、保持条件、通知予約例は [AI 活用ガイド](AI_GUIDE.md) を参照してください。
 
 - 初回は管理者が `POST /backfill` で全登録チャンネルの uploads 先頭1ページ（各最大50件）を探索します。再探索時は既掲載 ID も照会します。チャンネル変更や通知漏れへの対応時に手動で実行してください。
@@ -39,6 +41,8 @@ UCxxxxxxxxxxxxxxxxxxxxxx,チャンネル名
 | `PORT` | - | `8080` | 待ち受けポート |
 | `CHANNELS_CSV_PATH` | - | 空（バイナリ埋め込みの `channels.csv` を使用） | 外部 CSV で上書きしたい場合のパス |
 | `YOUTUBE_API_KEY` | 必須 | - | YouTube Data API v3 の API キー |
+| `DSN` | 必須 | - | `streams` 作成済みの MySQL / TiDB 接続文字列 |
+| `DB_HOST` | 必須 | - | TLS 証明書の検証に使うホスト名（ポートなし） |
 | `ADMIN_TOKEN` | 必須 | - | 管理エンドポイント (`/refresh`, `/subscribe`, `/backfill`) 用の認証トークン |
 | `STORAGE_MODE` | - | `GCS_BUCKET` 指定時は `gcs`、未指定時は `file` | 保存先モード (`gcs` または `file`) |
 | `GCS_BUCKET` | `gcs` 時必須 | - | JSON ファイルを保存する GCS バケット名 |
@@ -74,6 +78,8 @@ UCxxxxxxxxxxxxxxxxxxxxxx,チャンネル名
 ```bash
 cd websub
 export YOUTUBE_API_KEY="your-api-key"
+export DSN="user:password@tcp(db.example.com:4000)/database"
+export DB_HOST="db.example.com"
 export ADMIN_TOKEN="dev-token"
 export STORAGE_MODE="file"
 export VIDEOS_FILE_PATH="./videos.json"

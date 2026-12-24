@@ -83,6 +83,13 @@ func main() {
 		slog.Info("configured inline task publisher")
 	}
 
+	db, err := openStreamDB(cfg.DSN, cfg.DBHost)
+	if err != nil {
+		slog.Error("invalid stream database configuration")
+		os.Exit(1)
+	}
+	defer db.Close()
+
 	srv := NewServer(
 		ServerConfig{
 			WebSubCallbackURL:        cfg.WebSubCallbackURL,
@@ -96,6 +103,7 @@ func main() {
 		channels,
 		channelsByID,
 		store,
+		mysqlStreamStore{db: db},
 		ytClient,
 		&http.Client{Timeout: 15 * time.Second},
 		taskPublisher,

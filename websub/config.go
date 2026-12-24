@@ -15,6 +15,8 @@ type Config struct {
 	Port                     string
 	ChannelsCSVPath          string
 	YouTubeAPIKey            string
+	DSN                      string
+	DBHost                   string
 	StorageMode              string
 	GCSBucket                string
 	GCSJSONObject            string
@@ -58,6 +60,8 @@ func LoadConfig() (Config, error) {
 		Port:                     envOrDefault("PORT", "8080"),
 		ChannelsCSVPath:          strings.TrimSpace(os.Getenv("CHANNELS_CSV_PATH")),
 		YouTubeAPIKey:            strings.TrimSpace(os.Getenv("YOUTUBE_API_KEY")),
+		DSN:                      strings.TrimSpace(os.Getenv("DSN")),
+		DBHost:                   strings.TrimSpace(os.Getenv("DB_HOST")),
 		StorageMode:              storageMode,
 		GCSBucket:                gcsBucket,
 		GCSJSONObject:            os.Getenv("GCS_JSON_OBJECT"),
@@ -81,6 +85,9 @@ func LoadConfig() (Config, error) {
 	}
 	if cfg.AdminToken == "" {
 		return Config{}, errors.New("ADMIN_TOKEN is required")
+	}
+	if cfg.DSN == "" || cfg.DBHost == "" {
+		return Config{}, errors.New("DSN and DB_HOST are required")
 	}
 	switch cfg.StorageMode {
 	case "file":

@@ -5,6 +5,7 @@ go 1.25.3
 require (
 	cloud.google.com/go/cloudtasks v1.13.7
 	cloud.google.com/go/storage v1.50.0
+	github.com/go-sql-driver/mysql v1.9.3
 	google.golang.org/api v0.247.0
 )
 
@@ -16,6 +17,7 @@ require (
 	cloud.google.com/go/compute/metadata v0.8.0 // indirect
 	cloud.google.com/go/iam v1.5.2 // indirect
 	cloud.google.com/go/monitoring v1.24.2 // indirect
+	filippo.io/edwards25519 v1.1.0 // indirect
 	github.com/GoogleCloudPlatform/opentelemetry-operations-go/detectors/gcp v1.27.0 // indirect
 	github.com/GoogleCloudPlatform/opentelemetry-operations-go/exporter/metric v0.50.0 // indirect
 	github.com/GoogleCloudPlatform/opentelemetry-operations-go/internal/resourcemapping v0.50.0 // indirect
