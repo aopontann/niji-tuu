@@ -156,16 +156,22 @@ gcloud projects add-iam-policy-binding "${PROJECT_ID}" \
    - GitHub の **Actions > Terraform > Run workflow** から `action: plan` を実行し、作成対象リソースを確認します。
    - 問題なければ再度 **Run workflow** から `action: apply` を実行します。
 2. **Secret Manager に本番シークレット値を登録**
-   - Terraform により以下の3つの Secret がプレースホルダ値で作成されます。GCP コンソールまたは `gcloud secrets versions add` で実値を登録してください（`niji-tuu-websub` は `WEBSUB_SERVICE_NAME` の値に準じます）。
+   - Terraform により以下の Secret がプレースホルダ値で作成されます。GCP コンソールまたは `gcloud secrets versions add` で実値を登録してください（`niji-tuu-websub` は `WEBSUB_SERVICE_NAME` の値に準じます）。
    - `niji-tuu-websub-youtube-api-key`: YouTube Data API v3 の API キー
    - `niji-tuu-websub-websub-secret`: WebSub HMAC 署名検証用のランダム文字列
    - `niji-tuu-websub-admin-token`: GitHub Secrets の `ADMIN_TOKEN` と**同一の値**
+   - `niji-tuu-websub-dsn`: TiDB/MySQL の接続文字列（`DSN`）
+   - `niji-tuu-websub-db-host`: TLS のサーバー名に使う DB ホスト名（`DB_HOST`、ポート番号を除く）
 
    ```bash
    printf '%s' '<YOUTUBE_API_KEY>' | gcloud secrets versions add niji-tuu-websub-youtube-api-key --data-file=-
    printf '%s' '<WEBSUB_HMAC_SECRET>' | gcloud secrets versions add niji-tuu-websub-websub-secret --data-file=-
    printf '%s' '<ADMIN_TOKEN>' | gcloud secrets versions add niji-tuu-websub-admin-token --data-file=-
+   printf '%s' '<DSN>' | gcloud secrets versions add niji-tuu-websub-dsn --data-file=-
+   printf '%s' '<DB_HOST>' | gcloud secrets versions add niji-tuu-websub-db-host --data-file=-
    ```
+
+   DB に書き込むバージョンの websub をデプロイする前に、接続先の DB に `streams` テーブルのスキーマを手動で適用してください。
 
 3. **購読チャンネル設定の更新**
    - `websub/channels.csv` に購読対象の `channel_id,name` を追記し、変更を `main` にマージします。

@@ -8,6 +8,8 @@ locals {
     "youtube-api-key",
     "websub-secret",
     "admin-token",
+    "dsn",
+    "db-host",
   ])
 }
 
@@ -179,6 +181,26 @@ resource "google_cloud_run_v2_service" "websub" {
         value_source {
           secret_key_ref {
             secret  = google_secret_manager_secret.secrets["admin-token"].secret_id
+            version = "latest"
+          }
+        }
+      }
+
+      env {
+        name = "DSN"
+        value_source {
+          secret_key_ref {
+            secret  = google_secret_manager_secret.secrets["dsn"].secret_id
+            version = "latest"
+          }
+        }
+      }
+
+      env {
+        name = "DB_HOST"
+        value_source {
+          secret_key_ref {
+            secret  = google_secret_manager_secret.secrets["db-host"].secret_id
             version = "latest"
           }
         }
