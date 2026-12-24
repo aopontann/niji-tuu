@@ -37,6 +37,7 @@ type ServerConfig struct {
 
 // Server handles WebSub callbacks, snapshot serving, and admin maintenance endpoints.
 type Server struct {
+	taskMu        sync.Mutex
 	cfg           ServerConfig
 	channels      []Channel
 	channelsByID  map[string]Channel
@@ -372,6 +373,9 @@ func (s *Server) processFeedTask(ctx context.Context, task FeedTask) error {
 	if err := task.Validate(); err != nil {
 		return err
 	}
+	// Updates outside the retention window can change streams without a new JSON generation.
+	s.taskMu.Lock()
+	defer s.taskMu.Unlock()
 	started := time.Now()
 	err := updateSnapshot(ctx, s.store, task.Kind == FeedTaskKindBackfill, func(current Snapshot) (Snapshot, bool, error) {
 		return s.rebuild(ctx, task, current)
