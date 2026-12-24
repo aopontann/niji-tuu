@@ -42,7 +42,8 @@ create table videos
     content              varchar(20)                        not null,
     scheduled_start_time datetime                           not null,
     created_at           datetime default CURRENT_TIMESTAMP not null,
-    updated_at           datetime default CURRENT_TIMESTAMP not null on update CURRENT_TIMESTAMP
+    updated_at           datetime default CURRENT_TIMESTAMP not null on update CURRENT_TIMESTAMP,
+    fulltext index idx_videos_title_fulltext (title) with parser NGRAM(min_gram=2, max_gram=2, granularity='char', lower_case=true)
 );
 
 create table vtubers
