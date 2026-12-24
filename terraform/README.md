@@ -198,13 +198,13 @@ PR のマージを含む `main` への push 時に、変更パスに応じて各
 
 再デプロイする場合は **Actions > Deploy WebSub > Run workflow** で対象のブランチを選択します。
 
-## 新着動画の Eventarc 配信（keyword で試行）
+## 新着動画の Eventarc 配信（発行元で一時停止中）
 
-通常・検索とも DB コミット後に song の Webhook（`SONG_TASK_URL`）を呼び出します。`NEW_VIDEO_TOPIC` を設定すると、同じ動画 ID を `{"video_ids":["id1","id2"]}` にまとめて並行発行します。Discord 向けの Webhook（`DISCORD_TASK_URL`）は停止します。
+通常・検索とも DB コミット後に song（`SONG_TASK_URL`）と Discord（`DISCORD_TASK_URL`）の Webhook を呼び出します。`new_video` は `NEW_VIDEO_TOPIC` が設定されていても Pub/Sub に発行しません。停止の反映には `new_video` をデプロイします。Terraform の apply は不要です。
 
-共有トピック `new-video` から Eventarc Standard が既存の keyword サービスの `/keyword/eventarc` に配信します。将来は同じトピックに song 用トリガーを追加できます。比較用の `new-video-eventarc-test` トピックは専用トリガーで非公開のテスト受信サービスに配信し、イベント ID と動画 ID をログに記録します。
+今後の検証に備えて Terraform のトピック・トリガーと受信側の実装を残しています。共有トピック `new-video` の配信先は keyword サービスの `/keyword/eventarc` です。比較用の `new-video-eventarc-test` には専用トリガーがあり、非公開のテスト受信サービスでイベント ID と動画 ID をログに記録できます。
 
-### 有効化
+### 将来の試行に向けた基盤の準備と発行の再開
 
 1. 共有 Artifact Registry の作成後、リポジトリのルートで受信イメージをビルドして push します。上記の `PROJECT_ID` と `REGION`、実際のリポジトリ名を使用します。実行者には Artifact Registry への書き込み権限が必要です。
 
@@ -226,10 +226,7 @@ PR のマージを含む `main` への push 時に、変更パスに応じて各
 
 3. 同じリージョンの既存の keyword サービスで `POST /keyword/eventarc` を受け取れることを確認し、必要に応じて keyword をデプロイします。サービス名が `keyword` と異なる場合は、上記 JSON に `keyword_service_name` を追加します。
 4. plan を確認して apply します。既にテスト用の JSON を設定している環境でも、共有トピックと keyword 用のトリガー、専用 SA、IAM が追加されます。初回に Eventarc サービスエージェントの権限反映待ちで失敗した場合は、数分後に再実行します。
-5. トリガーが有効になったら、新着チェックの Cloud Run で `NEW_VIDEO_TOPIC` に Terraform 出力 `new_video_eventarc_topic`（`projects/PROJECT_ID/topics/new-video`）を設定し、new_video の新版をデプロイします。旧版で共有トピックへの発行を始めると、Webhook と Eventarc の両方から keyword に届くため、環境変数とイメージを同じリビジョンで切り替えます。
-
-新着チェックは song の Webhook と Pub/Sub 発行の両方が完了するまで待ちます。発行には 15 秒のタイムアウトを設け、失敗時は動画 ID とエラーの記録だけを行います。発行失敗時の再送はありません。song のリトライとエラー応答は従来通りです。
-
-比較時は `NEW_VIDEO_TOPIC` を `new_video_eventarc_test_topic` に戻すと、テスト受信サービスだけにイベントが届きます。Discord 向けの Webhook も復旧する場合は、切り替え前の new_video リビジョンに戻します。
+5. 発行を再開する際は、`new_video` で `internal/newvideo.Publish` の呼び出しを復元します。共有トピックへの切り替え時は keyword への二重通知を防ぐため、Discord 向け Webhook を同時に停止します。
+6. トリガーが有効になったら、Cloud Run の `NEW_VIDEO_TOPIC` に Terraform 出力 `new_video_eventarc_topic`（`projects/PROJECT_ID/topics/new-video`）を設定し、発行を復元したイメージと同じリビジョンで切り替えます。テスト受信サービスだけにイベントを送る場合は `new_video_eventarc_test_topic` の出力値を使います。
 
 Terraform 1.7 以降では `terraform test -test-directory=tests/new_video` で有効・無効の両構成をモック検証できます。
