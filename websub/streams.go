@@ -27,6 +27,10 @@ func openStreamDB(dsn, host string) (*sql.DB, error) {
 	cfg.TLS = &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12}
 	cfg.AllowFallbackToPlaintext = false
 	cfg.Loc = time.UTC
+	if cfg.Params == nil {
+		cfg.Params = make(map[string]string)
+	}
+	cfg.Params["time_zone"] = "'+00:00'"
 	connector, err := mysql.NewConnector(cfg)
 	if err != nil {
 		return nil, err
