@@ -8,8 +8,10 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -39,6 +41,7 @@ type Server struct {
 	channels      []Channel
 	channelsByID  map[string]Channel
 	store         FeedStore
+	streams       StreamStore
 	yt            YouTubeClient
 	httpClient    *http.Client
 	taskPublisher FeedTaskPublisher
@@ -51,6 +54,7 @@ func NewServer(
 	channels []Channel,
 	channelsByID map[string]Channel,
 	store FeedStore,
+	streams StreamStore,
 	yt YouTubeClient,
 	httpClient *http.Client,
 	taskPublisher FeedTaskPublisher,
@@ -70,6 +74,7 @@ func NewServer(
 		channels:     channels,
 		channelsByID: channelsByID,
 		store:        store,
+		streams:      streams,
 		yt:           yt,
 		httpClient:   httpClient,
 		now:          now,
@@ -409,11 +414,11 @@ func (s *Server) rebuild(ctx context.Context, task FeedTask, current Snapshot) (
 	}
 	now := s.now().UTC()
 	next := Snapshot{SchemaVersion: 1, GeneratedAt: now, Videos: make([]Video, 0, len(raws))}
+	queried := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		queried[id] = true
+	}
 	if task.Kind == FeedTaskKindNotification {
-		queried := make(map[string]bool, len(ids))
-		for _, id := range ids {
-			queried[id] = true
-		}
 		for _, v := range current.Videos {
 			ch, registered := s.channelsByID[v.ChannelID]
 			if !queried[v.ID] && registered && ShouldKeep(v, now) {
@@ -424,20 +429,31 @@ func (s *Server) rebuild(ctx context.Context, task FeedTask, current Snapshot) (
 			}
 		}
 	}
-	registeredPublic := 0
+	streams := make([]Video, 0, len(raws))
 	for _, raw := range raws {
-		ch, registered := s.channelsByID[raw.ChannelID]
-		if !registered || raw.PrivacyStatus != "public" {
+		if raw.PrivacyStatus != "public" {
 			continue
 		}
-		registeredPublic++
-		if v, keep := ClassifyAndFilter(raw, ch.Name, now); keep {
+		delete(queried, raw.ID)
+		ch, registered := s.channelsByID[raw.ChannelID]
+		if !registered {
+			continue
+		}
+		v, keep := ClassifyAndFilter(raw, ch.Name, now)
+		streams = append(streams, v)
+		if keep {
 			next.Videos = append(next.Videos, v)
+		}
+	}
+	if len(streams) > 0 || len(queried) > 0 {
+		unavailable := slices.Sorted(maps.Keys(queried))
+		if err := s.streams.Sync(ctx, streams, unavailable); err != nil {
+			return Snapshot{}, false, fmt.Errorf("sync streams: %w", err)
 		}
 	}
 	// Empty playlists or a fully aged-out catalog are valid. A nonempty
 	// discovery with no matching public metadata needs operator investigation.
-	if current.SchemaVersion == 0 && len(ids) > 0 && registeredPublic == 0 {
+	if current.SchemaVersion == 0 && len(ids) > 0 && len(streams) == 0 {
 		return Snapshot{}, false, errors.New("initial discovery returned no registered public metadata")
 	}
 	SortVideos(next.Videos)

@@ -19,6 +19,7 @@ import (
 )
 
 type fakeYouTubeClient struct {
+	fetchErr        error
 	mu              sync.Mutex
 	videos          map[string]RawVideo
 	recentByChan    map[string][]string
@@ -37,6 +38,9 @@ func (f *fakeYouTubeClient) FetchVideos(_ context.Context, videoIDs []string) ([
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	out := make([]RawVideo, 0, len(videoIDs))
+	if f.fetchErr != nil {
+		return nil, f.fetchErr
+	}
 	for _, id := range videoIDs {
 		if raw, ok := f.videos[id]; ok {
 			out = append(out, raw)
@@ -90,12 +94,109 @@ func newTestEnv(t *testing.T, now time.Time) (*Server, *fakeYouTubeClient, *File
 		channels,
 		byID,
 		store,
+		&fakeStreamStore{rows: make(map[string]Video)},
 		yt,
 		hub.Client(),
 		nil,
 		func() time.Time { return now.Add(time.Duration(tick.Add(1))) },
 	)
 	return srv, yt, store, hub
+}
+
+type fakeStreamStore struct {
+	mu   sync.Mutex
+	rows map[string]Video
+	err  error
+}
+
+func (s *fakeStreamStore) Sync(_ context.Context, videos []Video, unavailable []string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.err != nil {
+		return s.err
+	}
+	for _, v := range videos {
+		s.rows[v.ID] = v
+	}
+	for _, id := range unavailable {
+		delete(s.rows, id)
+	}
+	return nil
+}
+
+func TestStreamsBackfillAndRefresh(t *testing.T) {
+	now := time.Now().UTC()
+	srv, yt, store, _ := newTestEnv(t, now)
+	rows := srv.streams.(*fakeStreamStore).rows
+	rows["missing"] = Video{ID: "missing"}
+	rows["private"] = Video{ID: "private"}
+	yt.recentByChan["UCchan1"] = []string{"missing", "private"}
+	yt.videos["private"] = RawVideo{ID: "private", ChannelID: "UCchan1", PrivacyStatus: "private"}
+	old := now.Add(-48 * time.Hour)
+	for _, raw := range []RawVideo{
+		{ID: "live", LiveBroadcastContent: "live"},
+		{ID: "upcoming", LiveBroadcastContent: "upcoming", ScheduledStartTime: timePtr(now.Add(40 * 24 * time.Hour))},
+		{ID: "ended", HasLiveStreamingDetails: true, ActualEndTime: &old},
+		{ID: "video", Duration: "PT5M"},
+		{ID: "short", Duration: "PT30S"},
+		{ID: "unknown", ChannelID: "unregistered"},
+	} {
+		if raw.ChannelID == "" {
+			raw.ChannelID = "UCchan1"
+		}
+		raw.PublishedAt = old
+		raw.PrivacyStatus = "public"
+		yt.videos[raw.ID] = raw
+		yt.recentByChan["UCchan1"] = append(yt.recentByChan["UCchan1"], raw.ID)
+	}
+	if err := srv.processFeedTask(t.Context(), FeedTask{Kind: FeedTaskKindBackfill}); err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 5 {
+		t.Fatalf("unexpected streams: %v", rows)
+	}
+	for _, id := range []string{"live", "upcoming", "ended", "video", "short"} {
+		if string(rows[id].Status) != id {
+			t.Errorf("stream %s: %+v", id, rows[id])
+		}
+	}
+	if videos := readDoc(t, store).Videos; len(videos) != 1 || videos[0].ID != "live" {
+		t.Fatal(videos)
+	}
+	clear(yt.videos)
+	if err := srv.processFeedTask(t.Context(), FeedTask{Kind: FeedTaskKindRefresh}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := rows["live"]; ok || len(rows) != 4 || len(readDoc(t, store).Videos) != 0 {
+		t.Fatalf("refresh should remove only live: %v", rows)
+	}
+}
+
+func TestStreamsNotificationRetry(t *testing.T) {
+	now := time.Now().UTC()
+	srv, yt, store, _ := newTestEnv(t, now)
+	seed(t, store, now, Video{ID: "gone", Status: StatusLive})
+	streams := srv.streams.(*fakeStreamStore)
+	streams.rows["gone"] = Video{ID: "gone"}
+	task := NewNotificationFeedTask(nil, []string{"gone"})
+	yt.fetchErr = errors.New("youtube unavailable")
+	if err := srv.processFeedTask(t.Context(), task); !errors.Is(err, yt.fetchErr) || len(streams.rows) != 1 {
+		t.Fatalf("failed fetch: %v, streams: %v", err, streams.rows)
+	}
+	yt.fetchErr = nil
+	streams.err = errors.New("database unavailable")
+	if err := srv.processFeedTask(t.Context(), task); !errors.Is(err, streams.err) || len(readDoc(t, store).Videos) != 1 {
+		t.Fatalf("database failure: %v", err)
+	}
+	streams.err = nil
+	for range 2 {
+		if err := srv.processFeedTask(t.Context(), task); err != nil {
+			t.Fatal(err)
+		}
+		if len(streams.rows) != 0 || len(readDoc(t, store).Videos) != 0 {
+			t.Fatal("missing video retained")
+		}
+	}
 }
 
 func atomEntryBody(videoID, channelID string) []byte {
@@ -469,8 +570,13 @@ func TestBackfillUnionAndNotificationChanges(t *testing.T) {
 	}
 	raw.Tags = []string{"b", "a"}
 	yt.videos["new"] = raw
+	rows := srv.streams.(*fakeStreamStore).rows
+	delete(rows, "new")
 	if !notify().GeneratedAt.Equal(before.GeneratedAt) {
 		t.Fatal("unchanged notification wrote snapshot")
+	}
+	if rows["new"].ID != "new" {
+		t.Fatal("unchanged notification did not restore stream")
 	}
 	for _, change := range []func(){
 		func() { raw.Description += "\r\n  https://example.org/  " },
@@ -486,6 +592,9 @@ func TestBackfillUnionAndNotificationChanges(t *testing.T) {
 	}
 	if views := before.Videos[1].ViewCount; views == nil || *views != 0 {
 		t.Fatal("lost explicit zero")
+	}
+	if views := rows["new"].ViewCount; views == nil || *views != 0 {
+		t.Fatal("stream view count was not updated")
 	}
 }
 

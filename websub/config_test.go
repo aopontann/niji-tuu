@@ -6,6 +6,8 @@ import (
 )
 
 func TestLoadConfigCloudTasksValidation(t *testing.T) {
+	t.Setenv("DSN", "test")
+	t.Setenv("DB_HOST", "localhost")
 	t.Setenv("YOUTUBE_API_KEY", "youtube-key")
 	t.Setenv("ADMIN_TOKEN", "admin-token")
 	t.Setenv("TASKS_MODE", "cloud_tasks")
@@ -54,6 +56,8 @@ func TestLoadConfigCloudTasksValidation(t *testing.T) {
 }
 
 func TestLoadConfigJSONStorage(t *testing.T) {
+	t.Setenv("DSN", "test")
+	t.Setenv("DB_HOST", "localhost")
 	t.Setenv("YOUTUBE_API_KEY", "test")
 	t.Setenv("ADMIN_TOKEN", "test")
 	t.Setenv("STORAGE_MODE", "gcs")

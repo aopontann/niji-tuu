@@ -45,6 +45,25 @@ create table videos
     updated_at           datetime default CURRENT_TIMESTAMP not null on update CURRENT_TIMESTAMP
 );
 
+create table streams
+(
+    id                   varchar(11)                        not null
+        primary key,
+    channel_id           varchar(24)                        not null,
+    title                varchar(200)                       not null,
+    status               enum('live', 'upcoming', 'ended', 'video', 'short') not null,
+    published_at         datetime                           null,
+    scheduled_start_time datetime                           null,
+    actual_start_time    datetime                           null,
+    actual_end_time      datetime                           null,
+    duration_seconds     bigint unsigned                    null,
+    view_count           bigint unsigned                    null,
+    concurrent_viewers   bigint unsigned                    null,
+    created_at           datetime default CURRENT_TIMESTAMP not null,
+    updated_at           datetime default CURRENT_TIMESTAMP not null on update CURRENT_TIMESTAMP,
+    key idx_streams_channel_id (channel_id)
+);
+
 create table vtubers
 (
     id                  varchar(24)                            not null
