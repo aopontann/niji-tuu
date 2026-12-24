@@ -30,5 +30,10 @@ output "websub_secret_ids" {
 
 output "new_video_eventarc_topic" {
   description = "NEW_VIDEO_TOPIC for the existing new_video service."
+  value       = one(google_pubsub_topic.new_video[*].id)
+}
+
+output "new_video_eventarc_test_topic" {
+  description = "NEW_VIDEO_TOPIC for delivery to the test receiver."
   value       = one(google_pubsub_topic.new_video_test[*].id)
 }

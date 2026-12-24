@@ -63,18 +63,20 @@ variable "admin_token" {
 }
 
 variable "new_video_eventarc" {
-  description = "Opt in to the new-video Eventarc test with the publisher's runtime account and the test receiver image."
+  description = "Enable new-video delivery to keyword and the separate Eventarc test receiver."
   type = object({
-    publisher_email = string
-    receiver_image  = string
+    publisher_email      = string
+    receiver_image       = string
+    keyword_service_name = optional(string, "keyword")
   })
   default = null
 
   validation {
     condition = var.new_video_eventarc == null ? true : (
       endswith(var.new_video_eventarc.publisher_email, ".gserviceaccount.com") &&
-      length(trimspace(var.new_video_eventarc.receiver_image)) > 0
+      length(trimspace(var.new_video_eventarc.receiver_image)) > 0 &&
+      length(trimspace(var.new_video_eventarc.keyword_service_name)) > 0
     )
-    error_message = "Set the publisher service account email and receiver image URI."
+    error_message = "Set the publisher service account email, receiver image URI and a non-empty keyword service name."
   }
 }

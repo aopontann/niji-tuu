@@ -12,12 +12,20 @@ run "disabled" {
   assert {
     condition = (
       length(google_project_service.eventarc_test) == 0 &&
+      length(google_pubsub_topic.new_video) == 0 &&
+      length(google_pubsub_topic_iam_member.new_video) == 0 &&
+      length(google_service_account.new_video_keyword) == 0 &&
+      length(google_cloud_run_v2_service_iam_member.new_video_keyword) == 0 &&
+      length(google_service_account_iam_member.new_video_keyword_token) == 0 &&
+      length(google_eventarc_trigger.new_video_keyword) == 0 &&
+      output.new_video_eventarc_topic == null &&
+      output.new_video_eventarc_test_topic == null &&
       length(google_pubsub_topic.new_video_test) == 0 &&
       length(google_service_account.new_video_test) == 0 &&
       length(google_cloud_run_v2_service.new_video_test) == 0 &&
       length(google_eventarc_trigger.new_video_test) == 0
     )
-    error_message = "Default plan should exclude the Eventarc test."
+    error_message = "Default plan should exclude both Eventarc routes."
   }
 }
 
@@ -47,6 +55,28 @@ run "enabled" {
       one(one(google_eventarc_trigger.new_video_test).matching_criteria).value == "google.cloud.pubsub.topic.v1.messagePublished" &&
       one(google_eventarc_trigger.new_video_test).destination[0].cloud_run_service[0].service == "new-video-eventarc-test"
     )
-    error_message = "Only the test service should receive Pub/Sub events."
+    error_message = "The test trigger should still target the test receiver."
+  }
+
+  assert {
+    condition = (
+      one(google_pubsub_topic.new_video).name == "new-video" &&
+      one(google_pubsub_topic_iam_member.new_video).topic == "new-video" &&
+      one(google_pubsub_topic_iam_member.new_video).role == "roles/pubsub.publisher" &&
+      one(google_pubsub_topic_iam_member.new_video).member == "serviceAccount:check@example.iam.gserviceaccount.com" &&
+      one(google_cloud_run_v2_service_iam_member.new_video_keyword).name == "keyword" &&
+      one(google_cloud_run_v2_service_iam_member.new_video_keyword).role == "roles/run.invoker" &&
+      one(google_service_account_iam_member.new_video_keyword_token).role == "roles/iam.serviceAccountTokenCreator"
+    )
+    error_message = "Expected publisher access to new-video and trigger access to keyword."
+  }
+
+  assert {
+    condition = (
+      one(one(google_eventarc_trigger.new_video_keyword).matching_criteria).value == "google.cloud.pubsub.topic.v1.messagePublished" &&
+      one(google_eventarc_trigger.new_video_keyword).destination[0].cloud_run_service[0].service == "keyword" &&
+      one(google_eventarc_trigger.new_video_keyword).destination[0].cloud_run_service[0].path == "/keyword/eventarc"
+    )
+    error_message = "Expected delivery to the keyword Eventarc endpoint."
   }
 }
