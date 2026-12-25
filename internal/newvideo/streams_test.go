@@ -9,6 +9,28 @@ import (
 	"google.golang.org/api/youtube/v3"
 )
 
+func TestPublicStreams(t *testing.T) {
+	videos := []Video{
+		{ID: "unlisted", Status: youtube.VideoStatus{PrivacyStatus: "unlisted"}},
+		{ID: "public", Status: youtube.VideoStatus{PrivacyStatus: "public"}},
+		{ID: "private", Status: youtube.VideoStatus{PrivacyStatus: "private"}},
+	}
+	got, err := publicStreams(videos)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Stream{{ID: "public", Status: "video"}}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("(-want +got):\n%s", diff)
+	}
+}
+
+func TestPublicStreamsMissingStatus(t *testing.T) {
+	if _, err := publicStreams([]Video{{ID: "missing"}}); err == nil {
+		t.Fatal("expected an error for missing privacyStatus")
+	}
+}
+
 func TestStreamLifecycle(t *testing.T) {
 	published := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	scheduled := published.Add(time.Hour)

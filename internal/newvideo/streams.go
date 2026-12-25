@@ -1,6 +1,7 @@
 package newvideo
 
 import (
+	"fmt"
 	"math"
 	"regexp"
 	"slices"
@@ -39,11 +40,9 @@ func UpsertStreams(tx *sqlx.Tx, videos []Video) error {
    duration_seconds = VALUES(duration_seconds), view_count = VALUES(view_count),
    concurrent_viewers = VALUES(concurrent_viewers)`
 	for batch := range slices.Chunk(videos, 500) {
-		rows := make([]Stream, 0, len(batch))
-		for _, video := range batch {
-			if video.Status.PrivacyStatus == "public" {
-				rows = append(rows, toStream(video))
-			}
+		rows, err := publicStreams(batch)
+		if err != nil {
+			return err
 		}
 		if len(rows) == 0 {
 			continue
@@ -53,6 +52,19 @@ func UpsertStreams(tx *sqlx.Tx, videos []Video) error {
 		}
 	}
 	return nil
+}
+
+func publicStreams(videos []Video) ([]Stream, error) {
+	rows := make([]Stream, 0, len(videos))
+	for _, video := range videos {
+		switch video.Status.PrivacyStatus {
+		case "":
+			return nil, fmt.Errorf("YouTube videos.list: missing privacyStatus for %s", video.ID)
+		case "public":
+			rows = append(rows, toStream(video))
+		}
+	}
+	return rows, nil
 }
 
 // websub/model.go の ClassifyAndFilter と同じ分類を使う。
