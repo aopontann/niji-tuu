@@ -8,11 +8,8 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"golang.org/x/sync/singleflight"
 )
-
-type listInput struct {
-	Status string `json:"status,omitempty" jsonschema:"live / upcoming / ended / video / short のいずれか"`
-}
 
 type stream struct {
 	ID                    string     `json:"id"`
@@ -41,7 +38,7 @@ type listOutput struct {
 
 // Match websub.ShouldKeep and archiveReferenceTime. Scheduled time only
 // participates in archive ordering, never in archive retention.
-func streamsQuery(in listInput, now time.Time) (string, []any, error) {
+func streamsQuery(now time.Time) (string, []any) {
 	query := `SELECT s.id, s.title, s.status, s.published_at, s.scheduled_start_time,
        s.actual_start_time, s.actual_end_time, s.duration_seconds, s.view_count,
        s.concurrent_viewers, s.channel_id, v.name
@@ -51,20 +48,10 @@ WHERE (
     OR (s.status = 'upcoming' AND s.scheduled_start_time BETWEEN ? AND ?)
     OR (s.status = 'ended' AND COALESCE(s.actual_end_time, s.actual_start_time, s.published_at) >= ?)
     OR (s.status IN ('video', 'short') AND s.published_at >= ?)
-)`
-	cutoff := now.Add(-24 * time.Hour)
-	args := []any{cutoff, now.Add(30 * 24 * time.Hour), cutoff, cutoff}
-	switch in.Status {
-	case "":
-	case "live", "upcoming", "ended", "video", "short":
-		query += " AND s.status = ?"
-		args = append(args, in.Status)
-	default:
-		return "", nil, errors.New("status は live / upcoming / ended / video / short のいずれかを指定してください")
-	}
-	query += `
+)
 ORDER BY COALESCE(s.actual_end_time, s.actual_start_time, s.scheduled_start_time, s.published_at) DESC, s.id`
-	return query, args, nil
+	cutoff := now.Add(-24 * time.Hour)
+	return query, []any{cutoff, now.Add(30 * 24 * time.Hour), cutoff, cutoff}
 }
 
 var jst = time.FixedZone("JST", 9*60*60)
@@ -77,24 +64,40 @@ func inJST(t *time.Time) *time.Time {
 	return &local
 }
 
-type streamStore struct{ db *sql.DB }
+type streamCache struct {
+	fetch     func(context.Context) ([]stream, error)
+	group     singleflight.Group
+	output    listOutput
+	expiresAt time.Time
+}
 
-func (s streamStore) listStreams(ctx context.Context, _ *mcp.CallToolRequest, in listInput) (*mcp.CallToolResult, listOutput, error) {
-	query, args, err := streamsQuery(in, time.Now().UTC())
+func (c *streamCache) listStreams(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, listOutput, error) {
+	// All cache reads and writes run under the same singleflight key.
+	result, err, _ := c.group.Do("list-streams", func() (any, error) {
+		if time.Now().Before(c.expiresAt) {
+			return c.output, nil
+		}
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		streams, err := c.fetch(ctx)
+		if err != nil {
+			log.Printf("list-streams: %v", err)
+			return nil, errors.New("配信・動画の取得に失敗しました")
+		}
+		c.output = listOutput{Streams: streams, Count: len(streams)}
+		c.expiresAt = time.Now().Add(30 * time.Second)
+		return c.output, nil
+	})
 	if err != nil {
 		return nil, listOutput{}, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	streams, err := s.fetch(ctx, query, args...)
-	if err != nil {
-		log.Printf("list-streams: %v", err)
-		return nil, listOutput{}, errors.New("配信・動画の取得に失敗しました")
-	}
-	return nil, listOutput{Streams: streams, Count: len(streams)}, nil
+	return nil, result.(listOutput), nil
 }
 
-func (s streamStore) fetch(ctx context.Context, query string, args ...any) ([]stream, error) {
+type streamStore struct{ db *sql.DB }
+
+func (s streamStore) fetch(ctx context.Context) ([]stream, error) {
+	query, args := streamsQuery(time.Now().UTC())
 	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
