@@ -37,3 +37,13 @@ output "new_video_eventarc_test_topic" {
   description = "NEW_VIDEO_TOPIC for delivery to the test receiver."
   value       = one(google_pubsub_topic.new_video_test[*].id)
 }
+
+output "mcp_service_name" {
+  description = "Deployed Cloud Run service name for mcp."
+  value       = module.mcp.service_name
+}
+
+output "mcp_service_uri" {
+  description = "Cloud Run service base URI for mcp."
+  value       = module.mcp.service_uri
+}
