@@ -84,7 +84,7 @@ variable "new_video_eventarc" {
 variable "mcp_service_name" {
   description = "Name used for the mcp Cloud Run service and runtime Service Account ID (6-30 chars)."
   type        = string
-  default     = "niji-tuu-mcp"
+  default     = "streams-mcp"
 
   validation {
     condition     = can(regex("^[a-z][a-z0-9-]{4,28}[a-z0-9]$", var.mcp_service_name))
