@@ -49,3 +49,15 @@ module "websub" {
     google_artifact_registry_repository.containers,
   ]
 }
+
+module "mcp" {
+  source = "./modules/mcp"
+
+  project_id        = var.project_id
+  region            = var.region
+  service_name      = var.mcp_service_name
+  dsn_secret_id     = module.websub.secret_ids["dsn"]
+  db_host_secret_id = module.websub.secret_ids["db-host"]
+
+  depends_on = [module.websub]
+}

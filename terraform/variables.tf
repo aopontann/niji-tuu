@@ -80,3 +80,14 @@ variable "new_video_eventarc" {
     error_message = "Set the publisher service account email, receiver image URI and a non-empty keyword service name."
   }
 }
+
+variable "mcp_service_name" {
+  description = "Name used for the mcp Cloud Run service and runtime Service Account ID (6-30 chars)."
+  type        = string
+  default     = "niji-tuu-mcp"
+
+  validation {
+    condition     = can(regex("^[a-z][a-z0-9-]{4,28}[a-z0-9]$", var.mcp_service_name))
+    error_message = "mcp_service_name must be 6-30 characters, start with a lowercase letter, end with a lowercase letter or digit, and contain only lowercase letters, digits, or hyphens."
+  }
+}
