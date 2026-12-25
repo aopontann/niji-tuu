@@ -57,7 +57,7 @@ func main() {
 	if port == "" {
 		port = "8080"
 	}
-	server := mcp.NewServer(&mcp.Implementation{Name: "niji-tuu", Version: "1.0.0"}, nil)
+	server := mcp.NewServer(&mcp.Implementation{Name: "非公式 にじMCP", Version: "0.1.0"}, nil)
 	mcp.AddTool(server, &mcp.Tool{
 		Name: "list-streams",
 		Description: "にじさんじの配信・動画を新しい順に返します。並び順には終了、実開始、開始予定、公開の順で最初に値がある時刻を使います。" +
