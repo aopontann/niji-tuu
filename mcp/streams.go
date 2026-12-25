@@ -11,9 +11,7 @@ import (
 )
 
 type listInput struct {
-	Status    string `json:"status,omitempty" jsonschema:"live / upcoming / ended / video / short のいずれか"`
-	ChannelID string `json:"channel_id,omitempty" jsonschema:"YouTube チャンネル ID"`
-	Limit     int    `json:"limit,omitempty" jsonschema:"取得件数（省略時20、最大100）"`
+	Status string `json:"status,omitempty" jsonschema:"live / upcoming / ended / video / short のいずれか"`
 }
 
 type stream struct {
@@ -64,17 +62,9 @@ WHERE (
 	default:
 		return "", nil, errors.New("status は live / upcoming / ended / video / short のいずれかを指定してください")
 	}
-	if in.ChannelID != "" {
-		query += " AND s.channel_id = ?"
-		args = append(args, in.ChannelID)
-	}
-	if in.Limit <= 0 {
-		in.Limit = 20
-	}
 	query += `
-ORDER BY COALESCE(s.actual_end_time, s.actual_start_time, s.scheduled_start_time, s.published_at) DESC, s.id
-LIMIT ?`
-	return query, append(args, min(in.Limit, 100)), nil
+ORDER BY COALESCE(s.actual_end_time, s.actual_start_time, s.scheduled_start_time, s.published_at) DESC, s.id`
+	return query, args, nil
 }
 
 var jst = time.FixedZone("JST", 9*60*60)
