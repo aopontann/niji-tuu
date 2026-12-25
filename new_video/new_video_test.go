@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/aopontann/niji-tuu/internal"
+	"github.com/aopontann/niji-tuu/internal/newvideo"
 	"github.com/google/go-cmp/cmp"
 	"github.com/joho/godotenv"
 )
@@ -221,17 +222,13 @@ func TestSaveVideos(t *testing.T) {
 			// 更新でcreated_atとupdated_atの差を確認したいので、数秒待機
 			time.Sleep(2 * time.Second)
 
-			yt, err := internal.NewYoutube(os.Getenv("YOUTUBE_API_KEY"))
-			if err != nil {
-				t.Error(err)
-			}
-			videos, err := yt.Videos(test.vids)
+			videos, err := newvideo.FetchVideos(os.Getenv("YOUTUBE_API_KEY"), test.vids)
 			if err != nil {
 				t.Error(err)
 			}
 
 			tx := db.MustBegin()
-			err = SaveVideos(ConvertVideos(videos), tx)
+			err = SaveVideos(videos, tx)
 			if err != nil {
 				t.Error(err)
 			}

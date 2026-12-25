@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/aopontann/niji-tuu/internal"
+	"github.com/aopontann/niji-tuu/internal/newvideo"
 	multierror "github.com/hashicorp/go-multierror"
 	"github.com/hashicorp/go-retryablehttp"
 	"github.com/jmoiron/sqlx"
@@ -120,11 +121,7 @@ func CheckNewVideoJob() error {
 		slog.String("video_id", strings.Join(vids, ",")),
 	)
 
-	yt, err := internal.NewYoutube(os.Getenv("YOUTUBE_API_KEY"))
-	if err != nil {
-		return err
-	}
-	videos, err := yt.Videos(vids)
+	videos, err := newvideo.FetchVideos(os.Getenv("YOUTUBE_API_KEY"), vids)
 	if err != nil {
 		return err
 	}
@@ -155,7 +152,7 @@ func CheckNewVideoJob() error {
 	// 確認用ログ
 	for _, v := range videos {
 		slog.Info("new-videos",
-			slog.String("video_id", v.Id),
+			slog.String("video_id", v.ID),
 			slog.String("title", v.Snippet.Title),
 		)
 	}
@@ -170,7 +167,7 @@ func CheckNewVideoJob() error {
 		return err
 	}
 	// 動画情報をDBに登録
-	err = SaveVideos(ConvertVideos(videos), tx)
+	err = SaveVideos(videos, tx)
 	if err != nil {
 		slog.Error(err.Error())
 		if rollbackErr := tx.Rollback(); rollbackErr != nil {
@@ -210,19 +207,19 @@ func CheckNewVideoJobSearchMode() error {
 		return err
 	}
 
-	videos, err := yt.Videos(notExistsID)
+	videos, err := newvideo.FetchVideos(os.Getenv("YOUTUBE_API_KEY"), notExistsID)
 	if err != nil {
 		return err
 	}
 	for _, v := range videos {
 		slog.Info("Search で取得した動画があります",
-			slog.String("video_id", v.Id),
+			slog.String("video_id", v.ID),
 			slog.String("title", v.Snippet.Title),
 		)
 	}
 
 	tx := db.MustBegin()
-	err = SaveVideos(ConvertVideos(videos), tx)
+	err = SaveVideos(videos, tx)
 	if err != nil {
 		slog.Error(err.Error())
 		if rollbackErr := tx.Rollback(); rollbackErr != nil {
@@ -391,8 +388,8 @@ func UpdateVtubers(vtubers []internal.Vtuber, tx *sqlx.Tx) error {
 	return nil
 }
 
-func SaveVideos(videos []internal.Video, tx *sqlx.Tx) error {
-	for _, v := range videos {
+func SaveVideos(videos []newvideo.Video, tx *sqlx.Tx) error {
+	for _, v := range ConvertVideos(videos) {
 		_, err := tx.NamedExec(internal.UpsertVideosQuery, v)
 		if err != nil {
 			slog.Error(err.Error())
@@ -400,7 +397,7 @@ func SaveVideos(videos []internal.Video, tx *sqlx.Tx) error {
 		}
 	}
 
-	return nil
+	return newvideo.UpsertStreams(tx, videos)
 }
 
 // NewVideoWebHook 新しい動画がアップロードされた動画IDを含めたHTTPリクエストを送信
