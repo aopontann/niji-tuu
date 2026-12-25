@@ -24,22 +24,25 @@ func TestStreamsQueryRetention(t *testing.T) {
 			t.Errorf("missing clause %q", clause)
 		}
 	}
+	if strings.Contains(strings.ToUpper(query), "LIMIT") || strings.Contains(query, "s.channel_id = ?") {
+		t.Errorf("unexpected restriction in query %q", query)
+	}
 	past := now.AddDate(0, 0, -1)
 	future := now.AddDate(0, 0, 30)
-	if want := []any{past, future, past, past, 20}; !slices.Equal(args, want) {
+	if want := []any{past, future, past, past}; !slices.Equal(args, want) {
 		t.Errorf("args = %v, want %v", args, want)
 	}
 }
 
 func TestStreamsQueryFilters(t *testing.T) {
 	for _, status := range []string{"live", "upcoming", "ended", "video", "short"} {
-		in := listInput{Status: status, ChannelID: "UC123", Limit: 101}
+		in := listInput{Status: status}
 		query, args, err := streamsQuery(in, time.Now())
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(query, ") AND s.status = ? AND s.channel_id = ?") ||
-			!slices.Equal(args[4:], []any{status, "UC123", 100}) {
+		if !strings.Contains(query, ") AND s.status = ?") ||
+			!slices.Equal(args[4:], []any{status}) {
 			t.Errorf("unexpected filtered query %q with args %v", query, args)
 		}
 	}
