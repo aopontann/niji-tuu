@@ -39,9 +39,14 @@ func UpsertStreams(tx *sqlx.Tx, videos []youtube.Video) error {
    duration_seconds = VALUES(duration_seconds), view_count = VALUES(view_count),
    concurrent_viewers = VALUES(concurrent_viewers)`
 	for batch := range slices.Chunk(videos, 500) {
-		rows := make([]Stream, len(batch))
-		for i, video := range batch {
-			rows[i] = toStream(video)
+		rows := make([]Stream, 0, len(batch))
+		for _, video := range batch {
+			if video.Status != nil && video.Status.PrivacyStatus == "public" {
+				rows = append(rows, toStream(video))
+			}
+		}
+		if len(rows) == 0 {
+			continue
 		}
 		if _, err := tx.NamedExec(query, rows); err != nil {
 			return err

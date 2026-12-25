@@ -225,7 +225,7 @@ func (y *Youtube) Videos(vids []string) ([]youtube.Video, error) {
 }
 
 func (y *Youtube) VideosWithStatistics(vids []string) ([]youtube.Video, error) {
-	return y.videos(vids, []string{"snippet", "contentDetails", "liveStreamingDetails", "statistics"})
+	return y.videos(vids, []string{"snippet", "contentDetails", "liveStreamingDetails", "statistics", "status"})
 }
 
 func (y *Youtube) videos(vids, parts []string) ([]youtube.Video, error) {
