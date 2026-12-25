@@ -7,7 +7,6 @@ import (
 	"log"
 	"net/http"
 	"os"
-	"regexp"
 	"strings"
 	"time"
 	"unicode"
@@ -75,7 +74,8 @@ func newHandler(db *sql.DB) http.Handler {
 	}, &mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true})
 	mux := http.NewServeMux()
 	mux.HandleFunc("/mcp", func(w http.ResponseWriter, r *http.Request) {
-		if len(r.Header.Values("User-Agent")) != 1 || !validUserAgent(r.UserAgent()) {
+		ua := r.Header.Values("User-Agent")
+		if len(ua) != 1 || !strings.HasPrefix(ua[0], "niji-mcp/") || strings.ContainsFunc(ua[0], unicode.IsControl) {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusBadRequest)
 			w.Write([]byte(`{"error":"invalid_user_agent"}`))
@@ -84,24 +84,4 @@ func newHandler(db *sql.DB) http.Handler {
 		handler.ServeHTTP(w, r)
 	})
 	return mux
-}
-
-var httpToken = regexp.MustCompile("^[A-Za-z0-9!#$%&'*+.^_`|~-]+$")
-
-func validUserAgent(ua string) bool {
-	if strings.ContainsFunc(ua, unicode.IsControl) {
-		return false
-	}
-	first, _, _ := strings.Cut(ua, " ")
-	product, version, _ := strings.Cut(first, "/")
-	if !httpToken.MatchString(product) || !httpToken.MatchString(version) {
-		return false
-	}
-	switch strings.ToLower(product) {
-	case "go-http-client", "python-requests", "python-httpx", "python-urllib",
-		"curl", "wget", "node", "node-fetch", "axios", "postmanruntime", "okhttp", "scrapy",
-		"mozilla", "chrome", "safari":
-		return false
-	}
-	return true
 }
