@@ -221,15 +221,17 @@ func (y *Youtube) RssFeed(pids []string) ([]string, error) {
 
 // Youtube Data API から動画情報を取得
 func (y *Youtube) Videos(vids []string) ([]youtube.Video, error) {
+	return y.videos(vids, []string{"snippet", "contentDetails", "liveStreamingDetails"})
+}
+
+func (y *Youtube) VideosWithStatistics(vids []string) ([]youtube.Video, error) {
+	return y.videos(vids, []string{"snippet", "contentDetails", "liveStreamingDetails", "statistics"})
+}
+
+func (y *Youtube) videos(vids, parts []string) ([]youtube.Video, error) {
 	var rlist []youtube.Video
-	for i := 0; i*50 <= len(vids); i++ {
-		var id string
-		if len(vids) > 50*(i+1) {
-			id = strings.Join(vids[50*i:50*(i+1)], ",")
-		} else {
-			id = strings.Join(vids[50*i:], ",")
-		}
-		call := y.Service.Videos.List([]string{"snippet", "contentDetails", "liveStreamingDetails"}).Id(id).MaxResults(50)
+	for ids := range slices.Chunk(vids, 50) {
+		call := y.Service.Videos.List(parts).Id(strings.Join(ids, ",")).MaxResults(50)
 		res, err := call.Do()
 		if err != nil {
 			slog.Error(err.Error())

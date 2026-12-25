@@ -11,9 +11,11 @@ import (
 	"time"
 
 	"github.com/aopontann/niji-tuu/internal"
+	"github.com/aopontann/niji-tuu/internal/newvideo"
 	multierror "github.com/hashicorp/go-multierror"
 	"github.com/hashicorp/go-retryablehttp"
 	"github.com/jmoiron/sqlx"
+	"google.golang.org/api/youtube/v3"
 )
 
 var db *sqlx.DB
@@ -124,7 +126,7 @@ func CheckNewVideoJob() error {
 	if err != nil {
 		return err
 	}
-	videos, err := yt.Videos(vids)
+	videos, err := yt.VideosWithStatistics(vids)
 	if err != nil {
 		return err
 	}
@@ -170,7 +172,7 @@ func CheckNewVideoJob() error {
 		return err
 	}
 	// 動画情報をDBに登録
-	err = SaveVideos(ConvertVideos(videos), tx)
+	err = SaveVideos(videos, tx)
 	if err != nil {
 		slog.Error(err.Error())
 		if rollbackErr := tx.Rollback(); rollbackErr != nil {
@@ -210,7 +212,7 @@ func CheckNewVideoJobSearchMode() error {
 		return err
 	}
 
-	videos, err := yt.Videos(notExistsID)
+	videos, err := yt.VideosWithStatistics(notExistsID)
 	if err != nil {
 		return err
 	}
@@ -222,7 +224,7 @@ func CheckNewVideoJobSearchMode() error {
 	}
 
 	tx := db.MustBegin()
-	err = SaveVideos(ConvertVideos(videos), tx)
+	err = SaveVideos(videos, tx)
 	if err != nil {
 		slog.Error(err.Error())
 		if rollbackErr := tx.Rollback(); rollbackErr != nil {
@@ -391,8 +393,8 @@ func UpdateVtubers(vtubers []internal.Vtuber, tx *sqlx.Tx) error {
 	return nil
 }
 
-func SaveVideos(videos []internal.Video, tx *sqlx.Tx) error {
-	for _, v := range videos {
+func SaveVideos(videos []youtube.Video, tx *sqlx.Tx) error {
+	for _, v := range ConvertVideos(videos) {
 		_, err := tx.NamedExec(internal.UpsertVideosQuery, v)
 		if err != nil {
 			slog.Error(err.Error())
@@ -400,7 +402,7 @@ func SaveVideos(videos []internal.Video, tx *sqlx.Tx) error {
 		}
 	}
 
-	return nil
+	return newvideo.UpsertStreams(tx, videos)
 }
 
 // NewVideoWebHook 新しい動画がアップロードされた動画IDを含めたHTTPリクエストを送信

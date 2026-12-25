@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/aopontann/niji-tuu/internal"
+	"github.com/aopontann/niji-tuu/internal/newvideo"
 	"google.golang.org/api/youtube/v3"
 )
 
@@ -72,7 +73,7 @@ func UpdateVideoJob() error {
 		return err
 	}
 
-	nv, err := yt.Videos(vids)
+	nv, err := yt.VideosWithStatistics(vids)
 	if err != nil {
 		return err
 	}
@@ -85,6 +86,7 @@ func UpdateVideoJob() error {
 
 	// 新しく取得した動画情報でDBを上書き
 	tx := db.MustBegin()
+	defer tx.Rollback()
 	stmt, err := tx.PrepareNamed(internal.UpdateVideosQuery)
 	if err != nil {
 		return err
@@ -92,10 +94,12 @@ func UpdateVideoJob() error {
 	for _, v := range diffVideos {
 		_, err := stmt.Exec(v)
 		if err != nil {
-			tx.Rollback()
 			return err
 		}
 	}
 
+	if err := newvideo.UpsertStreams(tx, nv); err != nil {
+		return err
+	}
 	return tx.Commit()
 }

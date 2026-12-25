@@ -225,13 +225,13 @@ func TestSaveVideos(t *testing.T) {
 			if err != nil {
 				t.Error(err)
 			}
-			videos, err := yt.Videos(test.vids)
+			videos, err := yt.VideosWithStatistics(test.vids)
 			if err != nil {
 				t.Error(err)
 			}
 
 			tx := db.MustBegin()
-			err = SaveVideos(ConvertVideos(videos), tx)
+			err = SaveVideos(videos, tx)
 			if err != nil {
 				t.Error(err)
 			}
