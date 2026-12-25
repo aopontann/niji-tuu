@@ -8,11 +8,9 @@ import (
 	"github.com/aopontann/niji-tuu/internal"
 	"github.com/aopontann/niji-tuu/internal/newvideo"
 	"github.com/jmoiron/sqlx"
-	"google.golang.org/api/youtube/v3"
 )
 
-// ConvertVideos youtube.Videoをinternal.videoに変換する関数
-func ConvertVideos(videos []youtube.Video) []internal.Video {
+func ConvertVideos(videos []newvideo.Video) []internal.Video {
 	var res []internal.Video
 	for _, v := range videos {
 		var datetime string
@@ -26,7 +24,7 @@ func ConvertVideos(videos []youtube.Video) []internal.Video {
 
 		t, _ := time.Parse("2006-01-02T15:04:05Z", datetime)
 		cv := internal.Video{
-			ID:                 v.Id,
+			ID:                 v.ID,
 			Title:              v.Snippet.Title,
 			Duration:           v.ContentDetails.Duration,
 			Content:            v.Snippet.LiveBroadcastContent,
@@ -70,12 +68,7 @@ func UpdateVideoJob() error {
 	for _, video := range oldVideos {
 		vids = append(vids, video.ID)
 	}
-	yt, err := internal.NewYoutube(os.Getenv("YOUTUBE_API_KEY"))
-	if err != nil {
-		return err
-	}
-
-	nv, err := yt.VideosWithStatistics(vids)
+	nv, err := newvideo.FetchVideos(os.Getenv("YOUTUBE_API_KEY"), vids)
 	if err != nil {
 		return err
 	}
@@ -100,7 +93,7 @@ func UpdateVideoJob() error {
 			unchanged[video.ID] = true
 		}
 	}
-	nv = slices.DeleteFunc(nv, func(v youtube.Video) bool { return !unchanged[v.Id] })
+	nv = slices.DeleteFunc(nv, func(v newvideo.Video) bool { return !unchanged[v.ID] })
 	diffVideos := DiffVideos(oldVideos, ConvertVideos(nv))
 
 	stmt, err := tx.PrepareNamed(internal.UpdateVideosQuery)

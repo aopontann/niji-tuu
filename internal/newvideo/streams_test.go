@@ -1,6 +1,7 @@
 package newvideo
 
 import (
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -14,18 +15,18 @@ func TestStreamLifecycle(t *testing.T) {
 	start := scheduled.Add(time.Minute)
 	end := start.Add(30 * time.Second)
 	views, viewers, seconds := uint64(42), uint64(7), int64(30)
-	video := youtube.Video{
-		Id: "id",
-		Snippet: &youtube.VideoSnippet{
+	video := Video{
+		ID: "id",
+		Snippet: youtube.VideoSnippet{
 			ChannelId:            "channel",
 			Title:                "配信",
 			PublishedAt:          "2026-01-01T09:00:00+09:00",
 			LiveBroadcastContent: "upcoming",
 		},
-		LiveStreamingDetails: &youtube.VideoLiveStreamingDetails{ScheduledStartTime: "2026-01-01T01:00:00Z"},
-		ContentDetails:       &youtube.VideoContentDetails{Duration: "PT30S"},
-		Statistics:           &youtube.VideoStatistics{ViewCount: views},
+		LiveStreamingDetails: &LiveDetails{ScheduledStartTime: "2026-01-01T01:00:00Z"},
+		ContentDetails:       youtube.VideoContentDetails{Duration: "PT30S"},
 	}
+	video.Statistics.ViewCount = &views
 	want := Stream{
 		ID: "id", ChannelID: "channel", Title: "配信", Status: "upcoming",
 		PublishedAt: &published, ScheduledStartTime: &scheduled,
@@ -45,7 +46,7 @@ func TestStreamLifecycle(t *testing.T) {
 	want.ViewCount = &views
 	check()
 
-	video.LiveStreamingDetails.ConcurrentViewers = viewers
+	video.LiveStreamingDetails.ConcurrentViewers = &viewers
 	want.ConcurrentViewers = &viewers
 	check()
 
@@ -75,9 +76,9 @@ func TestUploadedStream(t *testing.T) {
 		{"P0D", "#shorts", "", "", "video", 0},
 		{"invalid", "", "", "", "video", 0},
 	} {
-		video := youtube.Video{
-			Snippet:        &youtube.VideoSnippet{Title: tc.title, Description: tc.description, Tags: []string{tc.tag}},
-			ContentDetails: &youtube.VideoContentDetails{Duration: tc.duration},
+		video := Video{
+			Snippet:        youtube.VideoSnippet{Title: tc.title, Description: tc.description, Tags: []string{tc.tag}},
+			ContentDetails: youtube.VideoContentDetails{Duration: tc.duration},
 		}
 		want := Stream{Title: tc.title, Status: tc.status}
 		if tc.seconds > 0 {
@@ -86,5 +87,17 @@ func TestUploadedStream(t *testing.T) {
 		if diff := cmp.Diff(want, toStream(video)); diff != "" {
 			t.Errorf("%+v (-want +got):\n%s", tc, diff)
 		}
+	}
+}
+
+func TestStreamCounterPresence(t *testing.T) {
+	var video Video
+	if err := json.Unmarshal([]byte(`{"snippet":{"liveBroadcastContent":"live"},"statistics":{},"liveStreamingDetails":{"concurrentViewers":"0"}}`), &video); err != nil {
+		t.Fatal(err)
+	}
+	zero := uint64(0)
+	want := Stream{Status: "live", ConcurrentViewers: &zero}
+	if diff := cmp.Diff(want, toStream(video)); diff != "" {
+		t.Errorf("(-want +got):\n%s", diff)
 	}
 }

@@ -26,7 +26,7 @@ type Stream struct {
 	ConcurrentViewers  *uint64    `db:"concurrent_viewers"`
 }
 
-func UpsertStreams(tx *sqlx.Tx, videos []youtube.Video) error {
+func UpsertStreams(tx *sqlx.Tx, videos []Video) error {
 	const query = `INSERT INTO streams
   (id, channel_id, title, status, published_at, scheduled_start_time, actual_start_time,
    actual_end_time, duration_seconds, view_count, concurrent_viewers)
@@ -41,7 +41,7 @@ func UpsertStreams(tx *sqlx.Tx, videos []youtube.Video) error {
 	for batch := range slices.Chunk(videos, 500) {
 		rows := make([]Stream, 0, len(batch))
 		for _, video := range batch {
-			if video.Status != nil && video.Status.PrivacyStatus == "public" {
+			if video.Status.PrivacyStatus == "public" {
 				rows = append(rows, toStream(video))
 			}
 		}
@@ -56,10 +56,10 @@ func UpsertStreams(tx *sqlx.Tx, videos []youtube.Video) error {
 }
 
 // websub/model.go の ClassifyAndFilter と同じ分類を使う。
-func toStream(v youtube.Video) Stream {
-	snippet := v.Snippet
+func toStream(v Video) Stream {
+	snippet := &v.Snippet
 	s := Stream{
-		ID:          v.Id,
+		ID:          v.ID,
 		ChannelID:   snippet.ChannelId,
 		Title:       snippet.Title,
 		PublishedAt: streamTime(snippet.PublishedAt),
@@ -74,13 +74,11 @@ func toStream(v youtube.Video) Stream {
 		s.Status = "upcoming"
 		return s
 	}
-	if v.Statistics != nil {
-		s.ViewCount = &v.Statistics.ViewCount
-	}
+	s.ViewCount = v.Statistics.ViewCount
 	if snippet.LiveBroadcastContent == "live" {
 		s.Status = "live"
-		if live != nil && live.ConcurrentViewers > 0 {
-			s.ConcurrentViewers = &live.ConcurrentViewers
+		if live != nil {
+			s.ConcurrentViewers = live.ConcurrentViewers
 		}
 		return s
 	}

@@ -15,7 +15,6 @@ import (
 	multierror "github.com/hashicorp/go-multierror"
 	"github.com/hashicorp/go-retryablehttp"
 	"github.com/jmoiron/sqlx"
-	"google.golang.org/api/youtube/v3"
 )
 
 var db *sqlx.DB
@@ -122,11 +121,7 @@ func CheckNewVideoJob() error {
 		slog.String("video_id", strings.Join(vids, ",")),
 	)
 
-	yt, err := internal.NewYoutube(os.Getenv("YOUTUBE_API_KEY"))
-	if err != nil {
-		return err
-	}
-	videos, err := yt.VideosWithStatistics(vids)
+	videos, err := newvideo.FetchVideos(os.Getenv("YOUTUBE_API_KEY"), vids)
 	if err != nil {
 		return err
 	}
@@ -157,7 +152,7 @@ func CheckNewVideoJob() error {
 	// 確認用ログ
 	for _, v := range videos {
 		slog.Info("new-videos",
-			slog.String("video_id", v.Id),
+			slog.String("video_id", v.ID),
 			slog.String("title", v.Snippet.Title),
 		)
 	}
@@ -212,13 +207,13 @@ func CheckNewVideoJobSearchMode() error {
 		return err
 	}
 
-	videos, err := yt.VideosWithStatistics(notExistsID)
+	videos, err := newvideo.FetchVideos(os.Getenv("YOUTUBE_API_KEY"), notExistsID)
 	if err != nil {
 		return err
 	}
 	for _, v := range videos {
 		slog.Info("Search で取得した動画があります",
-			slog.String("video_id", v.Id),
+			slog.String("video_id", v.ID),
 			slog.String("title", v.Snippet.Title),
 		)
 	}
@@ -393,7 +388,7 @@ func UpdateVtubers(vtubers []internal.Vtuber, tx *sqlx.Tx) error {
 	return nil
 }
 
-func SaveVideos(videos []youtube.Video, tx *sqlx.Tx) error {
+func SaveVideos(videos []newvideo.Video, tx *sqlx.Tx) error {
 	for _, v := range ConvertVideos(videos) {
 		_, err := tx.NamedExec(internal.UpsertVideosQuery, v)
 		if err != nil {
