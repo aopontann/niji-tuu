@@ -36,7 +36,7 @@ func TestStreamsQueryRetention(t *testing.T) {
 	}
 }
 
-func TestStreamCacheExpiryAndRetry(t *testing.T) {
+func TestStreamCacheFiveMinuteExpiryAndRetry(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		calls := 0
 		cache := &streamCache{fetch: func(context.Context) ([]stream, error) {
@@ -59,7 +59,7 @@ func TestStreamCacheExpiryAndRetry(t *testing.T) {
 			}
 		}
 		check("live", 1)
-		time.Sleep(30*time.Second - time.Nanosecond)
+		time.Sleep(5*time.Minute - time.Nanosecond)
 		check("live", 1)
 		time.Sleep(time.Nanosecond)
 		_, out, err := cache.listStreams(t.Context(), nil, struct{}{})

@@ -85,7 +85,7 @@ func (c *streamCache) listStreams(ctx context.Context, _ *mcp.CallToolRequest, _
 			return nil, errors.New("配信・動画の取得に失敗しました")
 		}
 		c.output = listOutput{Streams: streams, Count: len(streams)}
-		c.expiresAt = time.Now().Add(30 * time.Second)
+		c.expiresAt = time.Now().Add(5 * time.Minute)
 		return c.output, nil
 	})
 	if err != nil {
