@@ -64,11 +64,12 @@ func main() {
 
 func newHandler(db *sql.DB) http.Handler {
 	server := mcp.NewServer(&mcp.Implementation{Name: "非公式 にじMCP", Version: "0.1.0"}, nil)
+	cache := &streamCache{fetch: streamStore{db}.fetch}
 	mcp.AddTool(server, &mcp.Tool{
 		Name: "list-streams",
 		Description: "にじさんじの配信・動画を新しい順に返します。並び順には終了、実開始、開始予定、公開の順で最初に値がある時刻を使います。" +
 			"配信中は全件、予定は24時間前から30日後まで、終了済み・動画・ショートは直近24時間が対象です。時刻はUTCとJSTです。",
-	}, streamStore{db}.listStreams)
+	}, cache.listStreams)
 	handler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server {
 		return server
 	}, &mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true})
