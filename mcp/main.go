@@ -12,6 +12,7 @@ import (
 	"unicode"
 
 	"github.com/go-sql-driver/mysql"
+	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -59,16 +60,33 @@ func main() {
 	if port == "" {
 		port = "8080"
 	}
-	log.Fatal(http.ListenAndServe(":"+port, newHandler(db)))
+	cache := &streamCache{fetch: streamStore{db}.fetch}
+	log.Fatal(http.ListenAndServe(":"+port, newHandler(cache)))
 }
 
-func newHandler(db *sql.DB) http.Handler {
+func newHandler(cache *streamCache) http.Handler {
 	server := mcp.NewServer(&mcp.Implementation{Name: "非公式 にじMCP", Version: "0.1.0"}, nil)
-	cache := &streamCache{fetch: streamStore{db}.fetch}
+	inSchema, err := jsonschema.For[listInput](nil)
+	if err != nil {
+		panic(err)
+	}
+	inSchema.Properties["status"].Description = "取得対象の種別。live=配信中、upcoming=配信予定、ended=直近24時間の終了済み配信、video=直近24時間の通常動画、short=直近24時間のショート動画"
+	inSchema.Properties["status"].Enum = []any{"live", "upcoming", "ended", "video", "short"}
+	openWorld := false
 	mcp.AddTool(server, &mcp.Tool{
 		Name: "list-streams",
-		Description: "にじさんじの配信・動画を新しい順に返します。並び順には終了、実開始、開始予定、公開の順で最初に値がある時刻を使います。" +
-			"配信中は全件、予定は24時間前から30日後まで、終了済み・動画・ショートは直近24時間が対象です。時刻はUTCとJSTです。",
+		Description: "にじさんじの公開配信・動画を status 別に全件返します。複数種別を調べる場合は並列で呼び出してください。" +
+			"live は現在配信中の全件を開始が新しい順、upcoming は24時間前から30日後までの予定を開始が近い順（末尾に数週間先の常設フリーチャット枠を含む）、" +
+			"ended は直近24時間の配信アーカイブを終了が新しい順、video と short は直近24時間の投稿を公開が新しい順で返します。" +
+			"全時刻は JST (+09:00) で、fetched_at 時点（最大5分キャッシュ）のスナップショットです。" +
+			"view_count や concurrent_viewers が省略されている枠はメン限または統計非公開です。" +
+			"海外ライバーは channel_name が英語表記で title に日本語名が入る場合があります。",
+		InputSchema: inSchema,
+		Annotations: &mcp.ToolAnnotations{
+			ReadOnlyHint:   true,
+			IdempotentHint: true,
+			OpenWorldHint:  &openWorld,
+		},
 	}, cache.listStreams)
 	handler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server {
 		return server
