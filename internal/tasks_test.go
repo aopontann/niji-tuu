@@ -20,23 +20,17 @@ func TestTaskID(t *testing.T) {
 	if !regexp.MustCompile(`^[0-9a-f]{64}$`).MatchString(id) {
 		t.Fatalf("invalid task ID format: %q", id)
 	}
-	if id != taskID(&TaskInfo{
-		Video:      youtube.Video{Id: "video-1"},
-		URL:        "https://example.com/notify",
-		MinutesAgo: time.Hour,
-	}) {
-		t.Error("same notification produced different task IDs")
+	for _, start := range []string{"2026-01-01T00:00:00Z", "2026-01-02T12:00:00Z"} {
+		scheduled := base
+		scheduled.Video.LiveStreamingDetails = &youtube.VideoLiveStreamingDetails{ScheduledStartTime: start}
+		if id != taskID(&scheduled) {
+			t.Errorf("scheduled start time %q changed the task ID", start)
+		}
 	}
 	for _, change := range []TaskInfo{
 		{Video: youtube.Video{Id: "video-2"}, URL: base.URL, MinutesAgo: base.MinutesAgo},
 		{Video: base.Video, URL: "https://example.com/other", MinutesAgo: base.MinutesAgo},
 		{Video: base.Video, URL: base.URL, MinutesAgo: time.Minute},
-		{Video: youtube.Video{
-			Id: base.Video.Id,
-			LiveStreamingDetails: &youtube.VideoLiveStreamingDetails{
-				ScheduledStartTime: "2026-01-01T00:00:00Z",
-			},
-		}, URL: base.URL, MinutesAgo: base.MinutesAgo},
 	} {
 		if id == taskID(&change) {
 			t.Errorf("different notification produced the same task ID: %+v", change)
