@@ -147,6 +147,7 @@ func TestListStreamsCreatedAtFilters(t *testing.T) {
 		calls := 0
 		handler := newHandler(&streamCache{fetch: func(context.Context) ([]stream, error) {
 			calls++
+			time.Sleep(2 * time.Second)
 			var rows []stream
 			for _, status := range statuses {
 				rows = append(rows,

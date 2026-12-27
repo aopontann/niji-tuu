@@ -89,7 +89,7 @@ type snapshot struct {
 	byStatus  map[string][]stream
 }
 
-func newSnapshot(rows []stream) snapshot {
+func newSnapshot(rows []stream, fetchedAt time.Time) snapshot {
 	byStatus := map[string][]stream{
 		"live": {}, "upcoming": {}, "ended": {}, "video": {}, "short": {},
 	}
@@ -125,7 +125,7 @@ func newSnapshot(rows []stream) snapshot {
 			v.ActualEndTime = inJST(v.ActualEndTime)
 		}
 	}
-	return snapshot{fetchedAt: time.Now().In(jst), byStatus: byStatus}
+	return snapshot{fetchedAt: fetchedAt.In(jst), byStatus: byStatus}
 }
 
 type streamCache struct {
@@ -158,12 +158,13 @@ func (c *streamCache) listStreams(ctx context.Context, _ *mcp.CallToolRequest, i
 		}
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		defer cancel()
+		fetchedAt := time.Now()
 		streams, err := c.fetch(ctx)
 		if err != nil {
 			log.Printf("list-streams: %v", err)
 			return nil, errors.New("配信・動画の取得に失敗しました")
 		}
-		c.snapshot = newSnapshot(streams)
+		c.snapshot = newSnapshot(streams, fetchedAt)
 		c.expiresAt = time.Now().Add(5 * time.Minute)
 		return c.snapshot, nil
 	})

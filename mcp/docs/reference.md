@@ -105,7 +105,7 @@ MCP ツール応答（`result.structuredContent`、および `result.content[0].
 
 | フィールド | 型 | 必須 | 説明 |
 | :--- | :--- | :---: | :--- |
-| `fetched_at` | `string` | Yes | スナップショット取得日時（**JST `+09:00`**、RFC 3339 形式・小数秒を含む場合あり） |
+| `fetched_at` | `string` | Yes | スナップショット取得開始日時（**JST `+09:00`**、RFC 3339 形式・小数秒を含む場合あり） |
 | `count` | `integer` | Yes | `streams` の件数（`len(streams)`） |
 | `streams` | `array<object>` | Yes | 配信・動画オブジェクトの配列（0件時は `[]`） |
 
