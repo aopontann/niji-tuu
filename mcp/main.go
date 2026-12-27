@@ -109,21 +109,41 @@ func newHandler(cache *streamCache) http.Handler {
 }
 
 type bufferedResponse struct {
-	header http.Header
-	status int
-	body   bytes.Buffer
+	http.ResponseWriter
+	streaming bool
+	status    int
+	body      bytes.Buffer
 }
 
-func (b *bufferedResponse) Header() http.Header { return b.header }
+func (b *bufferedResponse) FlushError() error {
+	b.WriteHeader(http.StatusOK)
+	if b.streaming {
+		return http.NewResponseController(b.ResponseWriter).Flush()
+	}
+	return nil
+}
 
 func (b *bufferedResponse) WriteHeader(status int) {
-	if b.status == 0 {
-		b.status = status
+	if b.status != 0 {
+		return
+	}
+	b.status = status
+	h := b.Header()
+	if h.Get("Cache-Control") == "no-cache, no-transform" {
+		h.Set("Cache-Control", "no-cache")
+	}
+	h.Add("Vary", "Accept-Encoding")
+	b.streaming = h.Get("Content-Type") == "text/event-stream"
+	if b.streaming {
+		b.ResponseWriter.WriteHeader(status)
 	}
 }
 
 func (b *bufferedResponse) Write(data []byte) (int, error) {
 	b.WriteHeader(http.StatusOK)
+	if b.streaming {
+		return b.ResponseWriter.Write(data)
+	}
 	return b.body.Write(data)
 }
 
@@ -147,12 +167,12 @@ func acceptsGzip(header http.Header) bool {
 
 func serveBuffered(w http.ResponseWriter, r *http.Request, handler http.Handler) {
 	h := w.Header()
-	response := &bufferedResponse{header: h}
+	response := &bufferedResponse{ResponseWriter: w}
 	handler.ServeHTTP(response, r)
-	if h.Get("Cache-Control") == "no-cache, no-transform" {
-		h.Set("Cache-Control", "no-cache")
+	response.WriteHeader(http.StatusOK)
+	if response.streaming {
+		return
 	}
-	h.Add("Vary", "Accept-Encoding")
 	body := response.body.Bytes()
 	if len(body) > 0 && h.Get("Content-Encoding") == "" && acceptsGzip(r.Header) {
 		var compressed bytes.Buffer
@@ -163,8 +183,6 @@ func serveBuffered(w http.ResponseWriter, r *http.Request, handler http.Handler)
 		h.Set("Content-Encoding", "gzip")
 	}
 	h.Set("Content-Length", strconv.Itoa(len(body)))
-	if response.status != 0 {
-		w.WriteHeader(response.status)
-	}
+	w.WriteHeader(response.status)
 	w.Write(body)
 }

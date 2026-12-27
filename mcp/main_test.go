@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"compress/gzip"
 	"context"
@@ -12,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func rpc(t *testing.T, handler http.Handler, body string, result any) {
@@ -237,4 +239,40 @@ func TestMCPHTTPResponse(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestMCPSubscriptionStreamsAcknowledgement(t *testing.T) {
+	server := httptest.NewServer(newHandler(&streamCache{}))
+	defer server.Close()
+	const body = `{"jsonrpc":"2.0","id":1,"method":"subscriptions/listen","params":{
+ "_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28",
+ "io.modelcontextprotocol/clientInfo":{"name":"test","version":"1"},
+ "io.modelcontextprotocol/clientCapabilities":{}},
+ "notifications":{"toolsListChanged":true}}}`
+	req, err := http.NewRequest(http.MethodPost, server.URL+"/mcp", strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("User-Agent", "niji-mcp/test")
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	req.Header.Set("Mcp-Protocol-Version", "2026-07-28")
+	req.Header.Set("Mcp-Method", "subscriptions/listen")
+	client := server.Client()
+	client.Timeout = 3 * time.Second
+	res, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK || res.Header.Get("Content-Type") != "text/event-stream" {
+		t.Fatalf("unexpected response: %s %v", res.Status, res.Header)
+	}
+	scanner := bufio.NewScanner(res.Body)
+	for scanner.Scan() {
+		if strings.HasPrefix(scanner.Text(), "data:") && strings.Contains(scanner.Text(), `"notifications/subscriptions/acknowledged"`) {
+			return
+		}
+	}
+	t.Fatalf("missing acknowledgment: %v", scanner.Err())
 }
