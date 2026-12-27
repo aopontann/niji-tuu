@@ -1,12 +1,15 @@
 package main
 
 import (
+	"bytes"
+	"compress/gzip"
 	"crypto/tls"
 	"database/sql"
 	"errors"
 	"log"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -100,7 +103,68 @@ func newHandler(cache *streamCache) http.Handler {
 			w.Write([]byte(`{"error":"invalid_user_agent"}`))
 			return
 		}
-		handler.ServeHTTP(w, r)
+		serveBuffered(w, r, handler)
 	})
 	return mux
+}
+
+type bufferedResponse struct {
+	header http.Header
+	status int
+	body   bytes.Buffer
+}
+
+func (b *bufferedResponse) Header() http.Header { return b.header }
+
+func (b *bufferedResponse) WriteHeader(status int) {
+	if b.status == 0 {
+		b.status = status
+	}
+}
+
+func (b *bufferedResponse) Write(data []byte) (int, error) {
+	b.WriteHeader(http.StatusOK)
+	return b.body.Write(data)
+}
+
+func acceptsGzip(header http.Header) bool {
+	for _, line := range header.Values("Accept-Encoding") {
+		for item := range strings.SplitSeq(line, ",") {
+			encoding, param, weighted := strings.Cut(item, ";")
+			if !strings.EqualFold(strings.TrimSpace(encoding), "gzip") {
+				continue
+			}
+			if !weighted {
+				return true
+			}
+			key, value, _ := strings.Cut(param, "=")
+			q, err := strconv.ParseFloat(strings.TrimSpace(value), 64)
+			return strings.EqualFold(strings.TrimSpace(key), "q") && err == nil && q > 0 && q <= 1
+		}
+	}
+	return false
+}
+
+func serveBuffered(w http.ResponseWriter, r *http.Request, handler http.Handler) {
+	h := w.Header()
+	response := &bufferedResponse{header: h}
+	handler.ServeHTTP(response, r)
+	if h.Get("Cache-Control") == "no-cache, no-transform" {
+		h.Set("Cache-Control", "no-cache")
+	}
+	h.Add("Vary", "Accept-Encoding")
+	body := response.body.Bytes()
+	if len(body) > 0 && h.Get("Content-Encoding") == "" && acceptsGzip(r.Header) {
+		var compressed bytes.Buffer
+		gz := gzip.NewWriter(&compressed)
+		gz.Write(body)
+		gz.Close()
+		body = compressed.Bytes()
+		h.Set("Content-Encoding", "gzip")
+	}
+	h.Set("Content-Length", strconv.Itoa(len(body)))
+	if response.status != 0 {
+		w.WriteHeader(response.status)
+	}
+	w.Write(body)
 }

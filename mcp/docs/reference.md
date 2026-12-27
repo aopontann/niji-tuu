@@ -16,6 +16,7 @@
 | **認証** | 不要（パブリックアクセス） |
 | **必須 HTTP ヘッダー** | `User-Agent: niji-mcp/<クライアント名や用途>`（**単一ヘッダー・前方一致・制御文字不可**） |
 | **HTTP 直叩き時の追加ヘッダー** | `Content-Type: application/json`、`Accept: application/json, text/event-stream` |
+| **応答の圧縮** | 転送量を抑えるため `Accept-Encoding: gzip` を推奨します。`Content-Encoding: gzip` の場合は展開してから JSON を解析してください。 |
 | **提供ツール** | `list-streams` のみ（`status` 必須・`additionalProperties: false`） |
 | **ツールアノテーション** | `readOnlyHint: true`、`idempotentHint: true`、`openWorldHint: false` |
 | **サーバー側キャッシュ** | **5分間**（全 `status` 共通のスナップショットをインメモリ保持、`singleflight` による同時リクエスト集約） |
