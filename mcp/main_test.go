@@ -38,9 +38,13 @@ func TestListStreamsSchema(t *testing.T) {
 		Tools []struct {
 			Name        string
 			InputSchema struct {
-				Type                 string
-				Required             []string
-				Properties           map[string]struct{ Enum []string }
+				Type       string
+				Required   []string
+				Properties map[string]struct {
+					Type, Description string
+					Enum              []string
+					Minimum, Maximum  int
+				}
 				AdditionalProperties *bool
 			}
 			OutputSchema struct{ Properties map[string]any }
@@ -54,9 +58,15 @@ func TestListStreamsSchema(t *testing.T) {
 		}
 		schema := tool.InputSchema
 		if schema.Type != "object" || !slices.Equal(schema.Required, []string{"status"}) ||
-			schema.AdditionalProperties == nil || *schema.AdditionalProperties || len(schema.Properties) != 1 ||
+			schema.AdditionalProperties == nil || *schema.AdditionalProperties || len(schema.Properties) != 3 ||
 			!slices.Equal(schema.Properties["status"].Enum, []string{"live", "upcoming", "ended", "video", "short"}) {
 			t.Errorf("unexpected input schema: %+v", schema)
+		}
+		since := schema.Properties["since"]
+		minutes := schema.Properties["since_minutes"]
+		if since.Type != "string" || since.Description == "" || minutes.Type != "integer" ||
+			minutes.Description == "" || minutes.Minimum != 1 || minutes.Maximum != 1440 {
+			t.Errorf("unexpected filters: %+v", schema.Properties)
 		}
 		for _, key := range []string{"fetched_at", "count", "streams"} {
 			if tool.OutputSchema.Properties[key] == nil {
@@ -78,7 +88,14 @@ func TestListStreamsInvalidArguments(t *testing.T) {
 		calls++
 		return nil, nil
 	}})
-	for _, args := range []string{`{}`, `{"status":"unknown"}`, `{"status":"live","limit":1}`} {
+	for _, args := range []string{
+		`{}`, `{"status":"unknown"}`, `{"status":"live","limit":1}`,
+		`{"status":"live","since":"2026-12-27T08:00:00Z","since_minutes":1}`,
+		`{"status":"live","since":""}`, `{"status":"live","since":"invalid"}`,
+		`{"status":"live","since":null}`, `{"status":"live","since_minutes":null}`,
+		`{"status":"live","since_minutes":-1}`, `{"status":"live","since_minutes":0}`,
+		`{"status":"live","since_minutes":1441}`, `{"status":"live","since_minutes":1.5}`,
+	} {
 		var result struct{ IsError bool }
 		rpc(t, handler, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list-streams","arguments":`+args+`}}`, &result)
 		if !result.IsError || calls != 0 {
@@ -128,7 +145,7 @@ func TestInitializeWithNijiMCPPrefix(t *testing.T) {
 		req.Header.Set("Accept", "application/json, text/event-stream")
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, req)
-		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"serverInfo"`) {
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"version":"0.1.2"`) {
 			t.Errorf("UA %q: got %d %s", ua, rec.Code, rec.Body)
 		}
 	}
@@ -162,7 +179,7 @@ func TestBufferedResponseAlreadyEncoded(t *testing.T) {
 func TestMCPHTTPResponse(t *testing.T) {
 	title := strings.Repeat("a", 5000)
 	server := httptest.NewServer(newHandler(&streamCache{fetch: func(context.Context) ([]stream, error) {
-		return []stream{{Status: "live", Title: title}}, nil
+		return []stream{{Status: "live", Title: title, CreatedAt: time.Now().UTC()}}, nil
 	}}))
 	defer server.Close()
 	client := server.Client()

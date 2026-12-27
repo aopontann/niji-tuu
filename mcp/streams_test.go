@@ -17,6 +17,7 @@ func TestStreamsQueryRetention(t *testing.T) {
 	now := time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)
 	query, args := streamsQuery(now)
 	for _, clause := range []string{
+		"s.created_at",
 		"WHERE ( s.status = 'live' OR",
 		"s.status = 'upcoming' AND s.scheduled_start_time BETWEEN ? AND ?",
 		"s.status = 'ended' AND COALESCE(s.actual_end_time, s.actual_start_time, s.published_at) >= ?",
@@ -44,10 +45,15 @@ type streamResponse struct {
 
 func callStreams(t *testing.T, handler http.Handler, status string) streamResponse {
 	t.Helper()
+	return callStreamsWithArgs(t, handler, `{"status":"`+status+`"}`)
+}
+
+func callStreamsWithArgs(t *testing.T, handler http.Handler, args string) streamResponse {
+	t.Helper()
 	var result struct {
 		StructuredContent streamResponse
 	}
-	rpc(t, handler, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list-streams","arguments":{"status":"`+status+`"}}}`, &result)
+	rpc(t, handler, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list-streams","arguments":`+args+`}}`, &result)
 	out := result.StructuredContent
 	if _, err := time.Parse(time.RFC3339, out.FetchedAt); err != nil || !strings.HasSuffix(out.FetchedAt, "+09:00") {
 		t.Fatalf("invalid fetched_at: %q", out.FetchedAt)
@@ -68,22 +74,22 @@ func TestListStreamsByStatus(t *testing.T) {
 	handler := newHandler(&streamCache{fetch: func(context.Context) ([]stream, error) {
 		calls++
 		return []stream{
-			{Status: "live", ID: "l1", ActualStartTime: &early, PublishedAt: &late},
-			{Status: "upcoming", ID: "u1", ScheduledStartTime: &late, PublishedAt: &early},
-			{Status: "ended", ID: "e1", ActualEndTime: &early, PublishedAt: &late},
-			{Status: "video", ID: "v1", PublishedAt: &early},
-			{Status: "short", ID: "s1", PublishedAt: &early},
-			{Status: "live", ID: "l3", PublishedAt: &late},
-			{Status: "live", ID: "l2", ActualStartTime: &late, ViewCount: &zero},
-			{Status: "upcoming", ID: "u3", ScheduledStartTime: &early},
-			{Status: "upcoming", ID: "u2", ScheduledStartTime: &early},
-			{Status: "ended", ID: "e4", PublishedAt: &late},
-			{Status: "ended", ID: "e3", ActualStartTime: &late, PublishedAt: &early},
-			{Status: "ended", ID: "e2", ActualEndTime: &late, ActualStartTime: &early},
-			{Status: "video", ID: "v3", PublishedAt: &late},
-			{Status: "video", ID: "v2", PublishedAt: &late},
-			{Status: "short", ID: "s3", PublishedAt: &late},
-			{Status: "short", ID: "s2", PublishedAt: &late},
+			{Status: "live", CreatedAt: early, ID: "l1", ActualStartTime: &early, PublishedAt: &late},
+			{Status: "upcoming", CreatedAt: early, ID: "u1", ScheduledStartTime: &late, PublishedAt: &early},
+			{Status: "ended", CreatedAt: early, ID: "e1", ActualEndTime: &early, PublishedAt: &late},
+			{Status: "video", CreatedAt: early, ID: "v1", PublishedAt: &early},
+			{Status: "short", CreatedAt: early, ID: "s1", PublishedAt: &early},
+			{Status: "live", CreatedAt: early, ID: "l3", PublishedAt: &late},
+			{Status: "live", CreatedAt: early, ID: "l2", ActualStartTime: &late, ViewCount: &zero},
+			{Status: "upcoming", CreatedAt: early, ID: "u3", ScheduledStartTime: &early},
+			{Status: "upcoming", CreatedAt: early, ID: "u2", ScheduledStartTime: &early},
+			{Status: "ended", CreatedAt: early, ID: "e4", PublishedAt: &late},
+			{Status: "ended", CreatedAt: early, ID: "e3", ActualStartTime: &late, PublishedAt: &early},
+			{Status: "ended", CreatedAt: early, ID: "e2", ActualEndTime: &late, ActualStartTime: &early},
+			{Status: "video", CreatedAt: early, ID: "v3", PublishedAt: &late},
+			{Status: "video", CreatedAt: early, ID: "v2", PublishedAt: &late},
+			{Status: "short", CreatedAt: early, ID: "s3", PublishedAt: &late},
+			{Status: "short", CreatedAt: early, ID: "s2", PublishedAt: &late},
 		}, nil
 	}})
 	var fetchedAt string
@@ -114,7 +120,7 @@ func TestListStreamsByStatus(t *testing.T) {
 			if tc.status == "short" {
 				url = "https://www.youtube.com/shorts/" + id
 			}
-			if item["id"] != id || item["status"] != tc.status || item["url"] != url {
+			if item["created_at"] != earlyJST || item["id"] != id || item["status"] != tc.status || item["url"] != url {
 				t.Errorf("want %s %s at index %d, got %v", tc.status, id, i, item)
 			}
 			_, published := item["published_at"]
@@ -133,9 +139,52 @@ func TestListStreamsByStatus(t *testing.T) {
 	}
 }
 
+func TestListStreamsCreatedAtFilters(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		time.Sleep(999 * time.Millisecond)
+		boundary := time.Now().UTC().Truncate(time.Second).Add(-time.Minute)
+		statuses := []string{"live", "upcoming", "ended", "video", "short"}
+		calls := 0
+		handler := newHandler(&streamCache{fetch: func(context.Context) ([]stream, error) {
+			calls++
+			var rows []stream
+			for _, status := range statuses {
+				rows = append(rows,
+					stream{Status: status, ID: "a", CreatedAt: boundary.Add(-time.Second), ScheduledStartTime: &boundary},
+					stream{Status: status, ID: "b", CreatedAt: boundary, ScheduledStartTime: &boundary},
+					stream{Status: status, ID: "c", CreatedAt: boundary.Add(time.Second), ScheduledStartTime: &boundary},
+				)
+			}
+			return rows, nil
+		}})
+		first := callStreams(t, handler, "live")
+		time.Sleep(4 * time.Minute)
+		for _, status := range statuses {
+			for _, filter := range []string{
+				`"since":"` + boundary.Add(999*time.Millisecond).Format(time.RFC3339Nano) + `"`,
+				`"since_minutes":1`,
+			} {
+				out := callStreamsWithArgs(t, handler, `{"status":"`+status+`",`+filter+`}`)
+				if out.FetchedAt != first.FetchedAt || *out.Count != 2 || out.Streams[0]["id"] != "b" || out.Streams[1]["id"] != "c" {
+					t.Fatalf("%s %s: %+v", status, filter, out)
+				}
+			}
+			if out := callStreams(t, handler, status); *out.Count != 3 || out.Streams[0]["id"] != "a" {
+				t.Fatalf("modified cache: %+v", out)
+			}
+		}
+		if out := callStreamsWithArgs(t, handler, `{"status":"live","since":"`+first.FetchedAt+`"}`); *out.Count != 0 {
+			t.Fatalf("expected empty array: %+v", out)
+		}
+		if out := callStreamsWithArgs(t, handler, `{"status":"live","since_minutes":1440}`); *out.Count != 3 || calls != 1 {
+			t.Fatalf("fetch calls=%d, output=%+v", calls, out)
+		}
+	})
+}
+
 func TestListStreamsEmpty(t *testing.T) {
 	handler := newHandler(&streamCache{fetch: func(context.Context) ([]stream, error) {
-		return []stream{{Status: "live"}}, nil
+		return []stream{{Status: "live", CreatedAt: time.Now().UTC()}}, nil
 	}})
 	if out := callStreams(t, handler, "short"); *out.Count != 0 {
 		t.Errorf("want empty array, got %+v", out)
@@ -150,11 +199,11 @@ func TestStreamCacheFiveMinuteExpiryAndRetry(t *testing.T) {
 			switch calls {
 			case 1:
 				time.Sleep(time.Second)
-				return []stream{{Status: "live"}}, nil
+				return []stream{{Status: "live", CreatedAt: time.Now().UTC()}}, nil
 			case 2:
 				return nil, errors.New("database unavailable")
 			default:
-				return []stream{{Status: "ended"}}, nil
+				return []stream{{Status: "ended", CreatedAt: time.Now().UTC()}}, nil
 			}
 		}}
 		check := func(status string, wantCalls int) {
@@ -183,7 +232,7 @@ func TestStreamCacheConcurrentRequests(t *testing.T) {
 		cache := &streamCache{fetch: func(context.Context) ([]stream, error) {
 			calls.Add(1)
 			time.Sleep(time.Second)
-			return []stream{{Status: "live"}, {Status: "ended"}}, nil
+			return []stream{{Status: "live", CreatedAt: time.Now().UTC()}, {Status: "ended", CreatedAt: time.Now().UTC()}}, nil
 		}}
 		var wg sync.WaitGroup
 		for i := range 10 {

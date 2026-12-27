@@ -10,7 +10,7 @@
 
 | 項目 | 内容 |
 | :--- | :--- |
-| **サーバー名 / バージョン** | `非公式 にじMCP` / `0.1.0` |
+| **サーバー名 / バージョン** | `非公式 にじMCP` / `0.1.2` |
 | **エンドポイント URL** | `https://mcp.niji-tuu.app/mcp` |
 | **トランスポート** | Streamable HTTP（`Stateless: true`、`JSONResponse: true`） |
 | **認証** | 不要（パブリックアクセス） |
@@ -84,6 +84,12 @@ Streamable HTTP に対応した MCP クライアント（Claude Code / Cursor / 
 | フィールド | 型 | 必須 | 許可値 |
 | :--- | :--- | :---: | :--- |
 | `status` | `string` | **Yes** | `"live"` \| `"upcoming"` \| `"ended"` \| `"video"` \| `"short"` |
+| `since` | `string` | No | RFC 3339 形式の日時（例: `2026-12-27T08:00:00Z`、`2026-12-27T17:00:00.123456789+09:00`） |
+| `since_minutes` | `integer` | No | `fetched_at` から遡る分数（1〜1440） |
+
+全種別で、通常の取得範囲と並び順を保ち、DB 登録日時（`created_at`）が指定日時以降の項目を返します。`since_minutes` の基準は5分間共有するスナップショットの `fetched_at` です。どちらの指定でも境界の小数秒を切り捨て、同じ秒の登録を含めます。前回の `fetched_at` を次の `since` に渡す場合、重複は `id` で判定できます。
+
+`since` と `since_minutes` の同時指定、空文字や不正な日時、範囲外の分数は `isError: true` になります。
 
 ### 出力ルートオブジェクト
 
@@ -115,6 +121,7 @@ MCP ツール応答（`result.structuredContent`、および `result.content[0].
 | `url` | `string` | No | 視聴URL（`"short"` は `https://www.youtube.com/shorts/{id}`、それ以外は `https://www.youtube.com/watch?v={id}`） |
 | `channel_id` | `string` | No | YouTube チャンネルID（`"UC..."` 形式） |
 | `channel_name` | `string` | **Yes** | `vtubers` テーブルから `LEFT JOIN` したライバー名・チャンネル名。未登録チャンネルの場合はキー省略 |
+| `created_at` | `string` | No | DB 登録日時（JST `+09:00`、秒精度）。YouTube の公開日時は `published_at` |
 | `published_at` | `string` | **Yes** | 公開日時（**JST `+09:00`**）。**`"video"` と `"short"` のみ出力**（`"live"` / `"upcoming"` / `"ended"` では常に省略） |
 | `scheduled_start_time` | `string` | **Yes** | 配信開始予定日時（**JST `+09:00`**）。通常動画・ショート、および事前待機所なしのゲリラ配信では省略 |
 | `actual_start_time` | `string` | **Yes** | 実際の配信開始日時（**JST `+09:00`**）。主に `"live"` と `"ended"` で出力 |
@@ -129,7 +136,7 @@ MCP ツール応答（`result.structuredContent`、および `result.content[0].
 
 | フィールド | `live` | `upcoming` | `ended` | `video` | `short` |
 | :--- | :---: | :---: | :---: | :---: | :---: |
-| `id` / `title` / `status` / `url` / `channel_id` | ○ | ○ | ○ | ○ | ○ |
+| `id` / `title` / `status` / `created_at` / `url` / `channel_id` | ○ | ○ | ○ | ○ | ○ |
 | `channel_name` | △ *(注1)* | △ *(注1)* | △ *(注1)* | △ *(注1)* | △ *(注1)* |
 | `published_at` | — | — | — | ○ | ○ |
 | `scheduled_start_time` | △ *(注2)* | ○ | △ *(注2)* | — | — |
@@ -155,6 +162,7 @@ MCP ツール応答（`result.structuredContent`、および `result.content[0].
       "id": "wOZyojRl910",
       "title": "【VCR STORY】生きる【不破湊/にじさんじ】",
       "status": "live",
+      "created_at": "2026-12-19T17:00:00+09:00",
       "scheduled_start_time": "2026-12-19T18:30:00+09:00",
       "actual_start_time": "2026-12-19T18:30:38+09:00",
       "view_count": 7453,
@@ -167,6 +175,7 @@ MCP ツール応答（`result.structuredContent`、および `result.content[0].
       "id": "OCS3oMSIuGs",
       "title": "【怖がり】クソビビる後輩を見てワラウ長尾景【長尾景/小清水透/海瀬四葉/にじさんじ】",
       "status": "short",
+      "created_at": "2026-12-19T18:19:00+09:00",
       "published_at": "2026-12-19T18:18:16+09:00",
       "duration_seconds": 25,
       "view_count": 4311,
