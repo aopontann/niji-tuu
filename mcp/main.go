@@ -1,12 +1,16 @@
 package main
 
 import (
+	"bytes"
+	"compress/gzip"
 	"crypto/tls"
 	"database/sql"
 	"errors"
 	"log"
+	"maps"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -100,7 +104,128 @@ func newHandler(cache *streamCache) http.Handler {
 			w.Write([]byte(`{"error":"invalid_user_agent"}`))
 			return
 		}
-		handler.ServeHTTP(w, r)
+		serveBuffered(w, r, handler)
 	})
 	return mux
+}
+
+type bufferedResponse struct {
+	http.ResponseWriter
+	header    http.Header
+	snapshot  http.Header
+	streaming bool
+	status    int
+	body      bytes.Buffer
+}
+
+func (b *bufferedResponse) Header() http.Header { return b.header }
+
+func (b *bufferedResponse) sendHeader() {
+	h := b.ResponseWriter.Header()
+	clear(h)
+	maps.Copy(h, b.snapshot)
+	b.ResponseWriter.WriteHeader(b.status)
+}
+
+func normalizeResponseHeaders(h http.Header) {
+	var directives []string
+	for item := range strings.SplitSeq(strings.Join(h.Values("Cache-Control"), ","), ",") {
+		token := strings.TrimSpace(item)
+		if token != "" && !strings.EqualFold(token, "no-transform") {
+			directives = append(directives, token)
+		}
+	}
+	if len(directives) == 0 {
+		h.Del("Cache-Control")
+	} else {
+		h.Set("Cache-Control", strings.Join(directives, ", "))
+	}
+
+	var vary []string
+	seen := make(map[string]bool)
+	for item := range strings.SplitSeq(strings.Join(h.Values("Vary"), ","), ",") {
+		token := strings.TrimSpace(item)
+		key := strings.ToLower(token)
+		if key == "" || seen[key] {
+			continue
+		}
+		seen[key] = true
+		if key == "accept-encoding" {
+			token = "Accept-Encoding"
+		}
+		vary = append(vary, token)
+	}
+	if !seen["accept-encoding"] {
+		vary = append(vary, "Accept-Encoding")
+	}
+	h.Set("Vary", strings.Join(vary, ", "))
+}
+
+func (b *bufferedResponse) FlushError() error {
+	b.WriteHeader(http.StatusOK)
+	if b.streaming {
+		return http.NewResponseController(b.ResponseWriter).Flush()
+	}
+	return nil
+}
+
+func (b *bufferedResponse) WriteHeader(status int) {
+	if b.status != 0 {
+		return
+	}
+	b.status = status
+	b.snapshot = b.header.Clone()
+	normalizeResponseHeaders(b.snapshot)
+	b.streaming = b.snapshot.Get("Content-Type") == "text/event-stream"
+	if b.streaming {
+		b.sendHeader()
+	}
+}
+
+func (b *bufferedResponse) Write(data []byte) (int, error) {
+	b.WriteHeader(http.StatusOK)
+	if b.streaming {
+		return b.ResponseWriter.Write(data)
+	}
+	return b.body.Write(data)
+}
+
+func acceptsGzip(header http.Header) bool {
+	for _, line := range header.Values("Accept-Encoding") {
+		for item := range strings.SplitSeq(line, ",") {
+			encoding, param, weighted := strings.Cut(item, ";")
+			if !strings.EqualFold(strings.TrimSpace(encoding), "gzip") {
+				continue
+			}
+			if !weighted {
+				return true
+			}
+			key, value, _ := strings.Cut(param, "=")
+			q, err := strconv.ParseFloat(strings.TrimSpace(value), 64)
+			return strings.EqualFold(strings.TrimSpace(key), "q") && err == nil && q > 0 && q <= 1
+		}
+	}
+	return false
+}
+
+func serveBuffered(w http.ResponseWriter, r *http.Request, handler http.Handler) {
+	response := &bufferedResponse{ResponseWriter: w, header: w.Header().Clone()}
+	handler.ServeHTTP(response, r)
+	response.WriteHeader(http.StatusOK)
+	if response.streaming {
+		return
+	}
+	h := response.snapshot
+	body := response.body.Bytes()
+	if len(body) > 0 && h.Get("Content-Encoding") == "" && acceptsGzip(r.Header) {
+		var compressed bytes.Buffer
+		gz := gzip.NewWriter(&compressed)
+		gz.Write(body)
+		gz.Close()
+		body = compressed.Bytes()
+		h.Set("Content-Encoding", "gzip")
+	}
+	h.Set("Content-Length", strconv.Itoa(len(body)))
+	response.sendHeader()
+	w.Write(body)
 }

@@ -13,7 +13,7 @@
 
 ```bash
 python3 - <<'EOF'
-import concurrent.futures, json, os, time, urllib.request
+import concurrent.futures, gzip, json, os, time, urllib.request
 
 URL = "https://mcp.niji-tuu.app/mcp"
 CACHE = "/tmp/niji_mcp_cache.json"
@@ -35,10 +35,14 @@ def fetch_status(status):
             "User-Agent": UA,
             "Content-Type": "application/json",
             "Accept": "application/json, text/event-stream",
+            "Accept-Encoding": "gzip",
         },
     )
     with urllib.request.urlopen(req, timeout=20) as res:
-        rpc = json.loads(res.read().decode("utf-8"))
+        body = res.read()
+        if res.headers.get("Content-Encoding", "").lower() == "gzip":
+            body = gzip.decompress(body)
+        rpc = json.loads(body)
     if "error" in rpc:
         raise RuntimeError(f"MCP RPC error ({status}): {rpc['error']}")
     result = rpc.get("result") or {}
@@ -203,7 +207,7 @@ EOF
 ## 参考: `curl` + `jq` が利用可能な環境向けの軽量ワンライナー（配信中一覧）
 
 ```bash
-curl -fsS -X POST https://mcp.niji-tuu.app/mcp \
+curl --compressed -fsS -X POST https://mcp.niji-tuu.app/mcp \
   -H 'User-Agent: niji-mcp/curl-0.1.0' \
   -H 'Content-Type: application/json' \
   -H 'Accept: application/json, text/event-stream' \

@@ -20,7 +20,7 @@
 
 ```bash
 python3 - <<'EOF'
-import concurrent.futures, json, re, urllib.request
+import concurrent.futures, gzip, json, re, urllib.request
 from datetime import datetime, timezone, timedelta
 
 URL = "https://mcp.niji-tuu.app/mcp"
@@ -40,10 +40,14 @@ def fetch_status(status):
             "User-Agent": UA,
             "Content-Type": "application/json",
             "Accept": "application/json, text/event-stream",
+            "Accept-Encoding": "gzip",
         },
     )
     with urllib.request.urlopen(req, timeout=20) as res:
-        rpc = json.loads(res.read().decode("utf-8"))
+        body = res.read()
+        if res.headers.get("Content-Encoding", "").lower() == "gzip":
+            body = gzip.decompress(body)
+        rpc = json.loads(body)
     result = rpc["result"]
     if result.get("isError"):
         raise RuntimeError(result.get("content"))
@@ -130,7 +134,7 @@ EOF
 
 ```bash
 python3 - <<'EOF'
-import concurrent.futures, json, os, re, time, urllib.request
+import concurrent.futures, gzip, json, os, re, time, urllib.request
 from datetime import datetime, timezone, timedelta
 
 URL = "https://mcp.niji-tuu.app/mcp"
@@ -169,10 +173,14 @@ def fetch_status(status):
             "User-Agent": UA,
             "Content-Type": "application/json",
             "Accept": "application/json, text/event-stream",
+            "Accept-Encoding": "gzip",
         },
     )
     with urllib.request.urlopen(req, timeout=20) as res:
-        rpc = json.loads(res.read().decode("utf-8"))
+        body = res.read()
+        if res.headers.get("Content-Encoding", "").lower() == "gzip":
+            body = gzip.decompress(body)
+        rpc = json.loads(body)
     result = rpc["result"]
     if result.get("isError"):
         raise RuntimeError(result.get("content"))
@@ -304,7 +312,7 @@ EOF
 
 ```bash
 python3 - <<'EOF'
-import concurrent.futures, json, os, re, time, urllib.request
+import concurrent.futures, gzip, json, os, re, time, urllib.request
 from datetime import datetime, timezone, timedelta
 
 URL = "https://mcp.niji-tuu.app/mcp"
@@ -336,10 +344,14 @@ def fetch_status(status):
             "User-Agent": UA,
             "Content-Type": "application/json",
             "Accept": "application/json, text/event-stream",
+            "Accept-Encoding": "gzip",
         },
     )
     with urllib.request.urlopen(req, timeout=20) as res:
-        rpc = json.loads(res.read().decode("utf-8"))
+        body = res.read()
+        if res.headers.get("Content-Encoding", "").lower() == "gzip":
+            body = gzip.decompress(body)
+        rpc = json.loads(body)
     result = rpc["result"]
     if result.get("isError"):
         raise RuntimeError(result.get("content"))
