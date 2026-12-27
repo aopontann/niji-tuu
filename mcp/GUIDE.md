@@ -1,7 +1,7 @@
 ---
 name: niji-mcp
 description: "非公式 にじMCP (https://mcp.niji-tuu.app/mcp) の list-streams ツール（status 必須）を用いて、にじさんじライバーの配信中・配信予定・直近24時間の配信終了アーカイブおよび投稿動画・ショート情報を取得・検索・監視・要約するためのガイド。にじさんじの配信状況、毎朝のスケジュール通知、推しライバー専用の枠監視、指定キーワード（マイクラ等のゲーム名・企画名）の枠作成検知・開始N分前リマインド通知、大型企画の横断検索を行う際に使用する。"
-version: "0.1.1"
+version: "0.1.2"
 ---
 
 # 非公式 にじMCP (`list-streams`) AIエージェント活用ガイド
@@ -17,17 +17,24 @@ version: "0.1.1"
 
 | 項目 | 内容 |
 | :--- | :--- |
-| **サーバー名 / バージョン** | `非公式 にじMCP` / `0.1.0` |
+| **サーバー名 / バージョン** | `非公式 にじMCP` / `0.1.2` |
 | **エンドポイント** | `https://mcp.niji-tuu.app/mcp`（Streamable HTTP / `Stateless: true` / `JSONResponse: true` / 認証不要） |
 | **必須ヘッダー** | `User-Agent: niji-mcp/<クライアント名や用途>`（単一ヘッダー・前方一致・制御文字不可。違反時は `400 {"error":"invalid_user_agent"}`） |
-| **ツール** | `list-streams`（`status` 必須・余分な引数不可 / `readOnlyHint: true`, `idempotentHint: true`, `openWorldHint: false`） |
+| **ツール** | `list-streams`（`status` 必須・`since` または `since_minutes` は任意 / `readOnlyHint: true`, `idempotentHint: true`, `openWorldHint: false`） |
 | **サーバーキャッシュ** | 全 `status` 共通で **5分間**（応答の `fetched_at` が基準時刻。DB タイムアウト10秒） |
 
 > [!NOTE]
 > **初回接続時の確認ポップアップについて（Muse 等）**:
 > Muse などの AI エージェントから初めて `https://mcp.niji-tuu.app/mcp` へアクセスする際、**「`niji-tuu.app` との情報共有を許可しますか？」** といった外部接続の確認ポップアップが表示されます。
-> これはにじさんじの公開配信一覧を取得するための読み取り専用通信であり、送信するのは `status`（`live` / `upcoming` 等）と `User-Agent` ヘッダーのみで、**ユーザーの個人情報や会話内容は送信されません**。
+> これはにじさんじの公開配信一覧を取得するための読み取り専用通信であり、送信するのは `status`（`live` / `upcoming` 等）、指定した日時フィルタと `User-Agent` ヘッダーのみで、**ユーザーの個人情報や会話内容は送信されません**。
 > AI エージェントは初回アクセス前に、この確認ポップアップが表示される旨と個人情報は送信されない旨をユーザーへ一言予告してから接続してください。
+
+### DB 登録日時で絞り込む
+
+全種別で `created_at`（DB 登録日時、JST）が返ります。YouTube の公開日時は `published_at` です。次のどちらかを指定すると、境界の秒を含めて絞り込めます。
+
+- `{"status":"upcoming","since":"2026-12-27T17:00:00+09:00"}` は指定日時以降に登録された配信予定を返します。前回の `fetched_at` もそのまま使えます。
+- `{"status":"video","since_minutes":30}` は `fetched_at` の30分前以降に登録された通常動画を返します。1〜1440分を指定できます。
 
 ### `list-streams` の `status` 一覧
 
@@ -76,7 +83,7 @@ version: "0.1.1"
    - 1日1回（例: 毎朝のブリーフィング前）またはユーザーから更新確認を指示された際、`GUIDE.md` の `version` を確認してください。
    - **認識している `version` より上がっていた場合は、過去の会話履歴に残っている旧手順を破棄し、`GUIDE.md` および使用している `docs/*.md` をすべて再取得（ローカル保存がある場合は上書き）** してから処理を実行してください。
 3. **仕様変更検知時の自動再確認**
-   - `initialize` 応答の `serverInfo.version` が `0.1.0` から変わっていた場合や、`tools/list` の仕様変化・未知の `status` を検知した場合も、`GUIDE.md` の Raw URL で更新有無を確認してください。
+   - `initialize` 応答の `serverInfo.version` が `0.1.2` から変わっていた場合や、`tools/list` の仕様変化・未知の `status` を検知した場合も、`GUIDE.md` の Raw URL で更新有無を確認してください。
 
 ---
 

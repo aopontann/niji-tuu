@@ -13,14 +13,19 @@ import (
 	"golang.org/x/sync/singleflight"
 )
 
+const maxSinceMinutes = 1440
+
 type listInput struct {
-	Status string `json:"status"`
+	Status       string  `json:"status"`
+	Since        *string `json:"since,omitempty"`
+	SinceMinutes *int    `json:"since_minutes,omitempty"`
 }
 
 type stream struct {
 	ID                 string     `json:"id"`
 	Title              string     `json:"title"`
 	Status             string     `json:"status"`
+	CreatedAt          time.Time  `json:"created_at"`
 	PublishedAt        *time.Time `json:"published_at,omitempty"`
 	ScheduledStartTime *time.Time `json:"scheduled_start_time,omitempty"`
 	ActualStartTime    *time.Time `json:"actual_start_time,omitempty"`
@@ -40,7 +45,7 @@ type listOutput struct {
 }
 
 func streamsQuery(now time.Time) (string, []any) {
-	query := `SELECT s.id, s.title, s.status, s.published_at, s.scheduled_start_time,
+	query := `SELECT s.id, s.title, s.status, s.created_at, s.published_at, s.scheduled_start_time,
        s.actual_start_time, s.actual_end_time, s.duration_seconds, s.view_count,
        s.concurrent_viewers, s.channel_id, v.name
 FROM streams s LEFT JOIN vtubers v ON v.id = s.channel_id
@@ -84,7 +89,7 @@ type snapshot struct {
 	byStatus  map[string][]stream
 }
 
-func newSnapshot(rows []stream) snapshot {
+func newSnapshot(rows []stream, fetchedAt time.Time) snapshot {
 	byStatus := map[string][]stream{
 		"live": {}, "upcoming": {}, "ended": {}, "video": {}, "short": {},
 	}
@@ -109,6 +114,7 @@ func newSnapshot(rows []stream) snapshot {
 		for i := range streams {
 			v := &streams[i]
 			v.URL = urlPrefix + v.ID
+			v.CreatedAt = v.CreatedAt.In(jst)
 			if status == "video" || status == "short" {
 				v.PublishedAt = inJST(v.PublishedAt)
 			} else {
@@ -119,7 +125,7 @@ func newSnapshot(rows []stream) snapshot {
 			v.ActualEndTime = inJST(v.ActualEndTime)
 		}
 	}
-	return snapshot{fetchedAt: time.Now().In(jst), byStatus: byStatus}
+	return snapshot{fetchedAt: fetchedAt.In(jst), byStatus: byStatus}
 }
 
 type streamCache struct {
@@ -130,6 +136,21 @@ type streamCache struct {
 }
 
 func (c *streamCache) listStreams(ctx context.Context, _ *mcp.CallToolRequest, input listInput) (*mcp.CallToolResult, listOutput, error) {
+	var cutoff time.Time
+	if input.Since != nil {
+		if input.SinceMinutes != nil {
+			return nil, listOutput{}, errors.New("since と since_minutes は同時に指定できません")
+		}
+		parsed, err := time.Parse(time.RFC3339Nano, *input.Since)
+		if err != nil {
+			return nil, listOutput{}, errors.New("since は RFC 3339 形式の日時で指定してください")
+		}
+		cutoff = parsed
+	}
+	if minutes := input.SinceMinutes; minutes != nil && (*minutes < 1 || *minutes > maxSinceMinutes) {
+		return nil, listOutput{}, errors.New("since_minutes は 1〜1440 の整数で指定してください")
+	}
+
 	// All cache reads and writes run under the same singleflight key.
 	result, err, _ := c.group.Do("list-streams", func() (any, error) {
 		if time.Now().Before(c.expiresAt) {
@@ -137,12 +158,13 @@ func (c *streamCache) listStreams(ctx context.Context, _ *mcp.CallToolRequest, i
 		}
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		defer cancel()
+		fetchedAt := time.Now()
 		streams, err := c.fetch(ctx)
 		if err != nil {
 			log.Printf("list-streams: %v", err)
 			return nil, errors.New("配信・動画の取得に失敗しました")
 		}
-		c.snapshot = newSnapshot(streams)
+		c.snapshot = newSnapshot(streams, fetchedAt)
 		c.expiresAt = time.Now().Add(5 * time.Minute)
 		return c.snapshot, nil
 	})
@@ -151,6 +173,20 @@ func (c *streamCache) listStreams(ctx context.Context, _ *mcp.CallToolRequest, i
 	}
 	snap := result.(snapshot)
 	streams := snap.byStatus[input.Status]
+	if input.SinceMinutes != nil {
+		cutoff = snap.fetchedAt.Add(-time.Duration(*input.SinceMinutes) * time.Minute)
+	}
+	if input.Since != nil || input.SinceMinutes != nil {
+		// MySQL DATETIME stores whole seconds. Include the entire boundary second.
+		cutoff = cutoff.Truncate(time.Second)
+		filtered := make([]stream, 0, len(streams))
+		for _, v := range streams {
+			if !v.CreatedAt.Before(cutoff) {
+				filtered = append(filtered, v)
+			}
+		}
+		streams = filtered
+	}
 	return nil, listOutput{FetchedAt: snap.fetchedAt, Count: len(streams), Streams: streams}, nil
 }
 
@@ -166,7 +202,7 @@ func (s streamStore) fetch(ctx context.Context) ([]stream, error) {
 	streams := []stream{}
 	for rows.Next() {
 		var v stream
-		if err := rows.Scan(&v.ID, &v.Title, &v.Status, &v.PublishedAt, &v.ScheduledStartTime,
+		if err := rows.Scan(&v.ID, &v.Title, &v.Status, &v.CreatedAt, &v.PublishedAt, &v.ScheduledStartTime,
 			&v.ActualStartTime, &v.ActualEndTime, &v.DurationSeconds, &v.ViewCount,
 			&v.ConcurrentViewers, &v.ChannelID, &v.ChannelName); err != nil {
 			return nil, err

@@ -31,6 +31,10 @@ func openDB() (*sql.DB, error) {
 	}
 	cfg.ParseTime = true
 	cfg.Loc = time.UTC
+	if cfg.Params == nil {
+		cfg.Params = make(map[string]string)
+	}
+	cfg.Params["time_zone"] = "'+00:00'"
 	if os.Getenv("ENV") == "prod" {
 		host := os.Getenv("DB_HOST")
 		if host == "" {
@@ -69,17 +73,27 @@ func main() {
 }
 
 func newHandler(cache *streamCache) http.Handler {
-	server := mcp.NewServer(&mcp.Implementation{Name: "非公式 にじMCP", Version: "0.1.0"}, nil)
+	server := mcp.NewServer(&mcp.Implementation{Name: "非公式 にじMCP", Version: "0.1.2"}, nil)
 	inSchema, err := jsonschema.For[listInput](nil)
 	if err != nil {
 		panic(err)
 	}
 	inSchema.Properties["status"].Description = "取得対象の種別。live=配信中、upcoming=配信予定、ended=直近24時間の終了済み配信、video=直近24時間の通常動画、short=直近24時間のショート動画"
 	inSchema.Properties["status"].Enum = []any{"live", "upcoming", "ended", "video", "short"}
+	inSchema.Properties["since"] = &jsonschema.Schema{
+		Type:        "string",
+		Description: "この日時以降にDBに登録されたものを取得。RFC 3339 形式で前回の fetched_at も指定可能。小数秒は切り捨て。since_minutes と併用不可。",
+	}
+	minMinutes, maxMinutes := 1.0, float64(maxSinceMinutes)
+	inSchema.Properties["since_minutes"] = &jsonschema.Schema{
+		Type: "integer", Minimum: &minMinutes, Maximum: &maxMinutes,
+		Description: "fetched_at の指定分前以降にDBに登録されたものを取得（1〜1440分）。since と併用不可。",
+	}
 	openWorld := false
 	mcp.AddTool(server, &mcp.Tool{
 		Name: "list-streams",
-		Description: "にじさんじの公開配信・動画を status 別に全件返します。複数種別を調べる場合は並列で呼び出してください。" +
+		Description: "にじさんじの公開配信・動画を status 別に返します。複数種別を調べる場合は並列で呼び出してください。" +
+			"since または since_minutes で DB 登録日時（created_at）を基準に絞り込めます。" +
 			"live は現在配信中の全件を開始が新しい順、upcoming は24時間前から30日後までの予定を開始が近い順（末尾に数週間先の常設フリーチャット枠を含む）、" +
 			"ended は直近24時間の配信アーカイブを終了が新しい順、video と short は直近24時間の投稿を公開が新しい順で返します。" +
 			"全時刻は JST (+09:00) で、fetched_at 時点（最大5分キャッシュ）のスナップショットです。" +
