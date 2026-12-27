@@ -276,3 +276,43 @@ func TestMCPSubscriptionStreamsAcknowledgement(t *testing.T) {
 	}
 	t.Fatalf("missing acknowledgment: %v", scanner.Err())
 }
+
+func TestBufferedHeaders(t *testing.T) {
+	for _, tc := range []struct {
+		cache []string
+		want  []string
+	}{
+		{[]string{"No-Transform, private, max-age=60", "no-cache"}, []string{"private, max-age=60, no-cache"}},
+		{[]string{"public, NO-TRANSFORM, must-revalidate"}, []string{"public, must-revalidate"}},
+		{[]string{"no-transform"}, nil},
+	} {
+		t.Run(tc.cache[0], func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodPost, "/mcp", nil)
+			serveBuffered(rec, req, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				h := w.Header()
+				h["Cache-Control"] = tc.cache
+				h.Add("Vary", "Origin, accept-encoding")
+				h.Add("Vary", "Accept-Encoding, User-Agent")
+				h.Set("X-Test", "before")
+				w.WriteHeader(http.StatusCreated)
+				if rec.Header().Get("X-Test") != "" {
+					t.Error("header exposed before handler returned")
+				}
+				h["X-Test"][0] = "after"
+				w.Header().Set("Content-Encoding", "br")
+				w.Write([]byte("ok"))
+			}))
+			h := rec.Result().Header
+			if rec.Code != http.StatusCreated || h.Get("X-Test") != "before" || h.Get("Content-Encoding") != "" {
+				t.Errorf("headers changed after WriteHeader: %d %v", rec.Code, h)
+			}
+			if !slices.Equal(h.Values("Cache-Control"), tc.want) {
+				t.Errorf("Cache-Control = %v, want %q", h.Values("Cache-Control"), tc.want)
+			}
+			if got := h.Values("Vary"); !slices.Equal(got, []string{"Origin, Accept-Encoding, User-Agent"}) {
+				t.Errorf("Vary = %q", got)
+			}
+		})
+	}
+}

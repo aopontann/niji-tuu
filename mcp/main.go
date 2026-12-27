@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"errors"
 	"log"
+	"maps"
 	"net/http"
 	"os"
 	"strconv"
@@ -110,9 +111,54 @@ func newHandler(cache *streamCache) http.Handler {
 
 type bufferedResponse struct {
 	http.ResponseWriter
+	header    http.Header
+	snapshot  http.Header
 	streaming bool
 	status    int
 	body      bytes.Buffer
+}
+
+func (b *bufferedResponse) Header() http.Header { return b.header }
+
+func (b *bufferedResponse) sendHeader() {
+	h := b.ResponseWriter.Header()
+	clear(h)
+	maps.Copy(h, b.snapshot)
+	b.ResponseWriter.WriteHeader(b.status)
+}
+
+func normalizeResponseHeaders(h http.Header) {
+	var directives []string
+	for item := range strings.SplitSeq(strings.Join(h.Values("Cache-Control"), ","), ",") {
+		token := strings.TrimSpace(item)
+		if token != "" && !strings.EqualFold(token, "no-transform") {
+			directives = append(directives, token)
+		}
+	}
+	if len(directives) == 0 {
+		h.Del("Cache-Control")
+	} else {
+		h.Set("Cache-Control", strings.Join(directives, ", "))
+	}
+
+	var vary []string
+	seen := make(map[string]bool)
+	for item := range strings.SplitSeq(strings.Join(h.Values("Vary"), ","), ",") {
+		token := strings.TrimSpace(item)
+		key := strings.ToLower(token)
+		if key == "" || seen[key] {
+			continue
+		}
+		seen[key] = true
+		if key == "accept-encoding" {
+			token = "Accept-Encoding"
+		}
+		vary = append(vary, token)
+	}
+	if !seen["accept-encoding"] {
+		vary = append(vary, "Accept-Encoding")
+	}
+	h.Set("Vary", strings.Join(vary, ", "))
 }
 
 func (b *bufferedResponse) FlushError() error {
@@ -128,14 +174,11 @@ func (b *bufferedResponse) WriteHeader(status int) {
 		return
 	}
 	b.status = status
-	h := b.Header()
-	if h.Get("Cache-Control") == "no-cache, no-transform" {
-		h.Set("Cache-Control", "no-cache")
-	}
-	h.Add("Vary", "Accept-Encoding")
-	b.streaming = h.Get("Content-Type") == "text/event-stream"
+	b.snapshot = b.header.Clone()
+	normalizeResponseHeaders(b.snapshot)
+	b.streaming = b.snapshot.Get("Content-Type") == "text/event-stream"
 	if b.streaming {
-		b.ResponseWriter.WriteHeader(status)
+		b.sendHeader()
 	}
 }
 
@@ -166,13 +209,13 @@ func acceptsGzip(header http.Header) bool {
 }
 
 func serveBuffered(w http.ResponseWriter, r *http.Request, handler http.Handler) {
-	h := w.Header()
-	response := &bufferedResponse{ResponseWriter: w}
+	response := &bufferedResponse{ResponseWriter: w, header: w.Header().Clone()}
 	handler.ServeHTTP(response, r)
 	response.WriteHeader(http.StatusOK)
 	if response.streaming {
 		return
 	}
+	h := response.snapshot
 	body := response.body.Bytes()
 	if len(body) > 0 && h.Get("Content-Encoding") == "" && acceptsGzip(r.Header) {
 		var compressed bytes.Buffer
@@ -183,6 +226,6 @@ func serveBuffered(w http.ResponseWriter, r *http.Request, handler http.Handler)
 		h.Set("Content-Encoding", "gzip")
 	}
 	h.Set("Content-Length", strconv.Itoa(len(body)))
-	w.WriteHeader(response.status)
+	response.sendHeader()
 	w.Write(body)
 }
