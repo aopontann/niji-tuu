@@ -44,11 +44,7 @@ func NewTask() (*Task, error) {
 }
 
 func taskID(info *TaskInfo) string {
-	scheduledStartTime := ""
-	if info.Video.LiveStreamingDetails != nil {
-		scheduledStartTime = info.Video.LiveStreamingDetails.ScheduledStartTime
-	}
-	sum := sha256.Sum256([]byte(info.URL + "\x00" + info.Video.Id + "\x00" + scheduledStartTime + "\x00" + info.MinutesAgo.String()))
+	sum := sha256.Sum256([]byte(info.URL + "\x00" + info.Video.Id + "\x00" + info.MinutesAgo.String()))
 	return fmt.Sprintf("%x", sum)
 }
 
