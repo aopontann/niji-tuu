@@ -1,6 +1,6 @@
 # 非公式 にじMCP 詳細リファレンス（接続設定・スキーマ・落とし穴・回答指針）
 
-[GUIDE.md](../GUIDE.md) の詳細リファレンスです。MCP クライアント接続設定、`list-streams` の完全な入出力スキーマ、解析時の落とし穴、ユーザーへの回答フォーマット指針をまとめています。
+[GUIDE.md](../GUIDE.md) の詳細リファレンスです。MCP クライアント接続設定、両ツールの完全な入出力スキーマ、解析時の落とし穴、ユーザーへの回答フォーマット指針をまとめています。
 
 ---
 
@@ -17,9 +17,9 @@
 | **必須 HTTP ヘッダー** | `User-Agent: niji-mcp/<クライアント名や用途>`（**単一ヘッダー・前方一致・制御文字不可**） |
 | **HTTP 直叩き時の追加ヘッダー** | `Content-Type: application/json`、`Accept: application/json, text/event-stream` |
 | **応答の圧縮** | 転送量を抑えるため `Accept-Encoding: gzip` を推奨します。`Content-Encoding: gzip` の場合は展開してから JSON を解析してください。 |
-| **提供ツール** | `list-streams` のみ（`status` 必須・`additionalProperties: false`） |
+| **提供ツール** | `list-streams`（`status` 必須）、`list-new-streams`（`since_minutes` 必須）。どちらも `additionalProperties: false` |
 | **ツールアノテーション** | `readOnlyHint: true`、`idempotentHint: true`、`openWorldHint: false` |
-| **サーバー側キャッシュ** | **5分間**（全 `status` 共通のスナップショットをインメモリ保持、`singleflight` による同時リクエスト集約） |
+| **サーバー側キャッシュ** | **5分間**（ツールごとに全 `status` 共通のスナップショットをインメモリ保持、`singleflight` による同時リクエスト集約） |
 | **DB タイムアウト / エラー応答** | 10秒。取得失敗時はツールエラー `"配信・動画の取得に失敗しました"` を返却 |
 
 ### `User-Agent` 検証ルール（必読）
@@ -91,7 +91,19 @@ Streamable HTTP に対応した MCP クライアント（Claude Code / Cursor / 
 
 `since` と `since_minutes` の同時指定、空文字や不正な日時、範囲外の分数は `isError: true` になります。
 
-### 出力ルートオブジェクト
+### 入出力（`list-new-streams`）
+
+新着動画・配信の定期チェックには `list-new-streams` を使ってください。次の例は直近15分に DB に登録された項目を取得します。
+
+```json
+{"since_minutes": 15}
+```
+
+入力は `since_minutes`（整数、1〜1440、必須）のみです（`additionalProperties: false`）。未指定、範囲外、`status` などの追加引数は `isError: true` になります。
+
+出力は `list-streams` と同じ構造です。全 `status` を横断し、`fetched_at` の指定分前から小数秒を切り捨てた時刻以降に登録された項目を、境界秒も含めて `created_at` 降順（同値は `id` 昇順）で返します。セクション2の保持条件は適用されず、30日より先の配信予定や公開から24時間を過ぎた動画も対象です。
+
+### 出力ルートオブジェクト（共通）
 
 MCP ツール応答（`result.structuredContent`、および `result.content[0].text` 内の JSON 文字列）は以下の構造です。
 
@@ -202,7 +214,7 @@ MCP ツール応答（`result.structuredContent`、および `result.content[0].
 > [!WARNING]
 > 以下の7点は AI が誤答・エラーを起こしやすいポイントです。回答生成やスクリプト作成時に必ず遵守してください。
 
-### ① `status` を必ず指定し、必要な種別だけ取得する（複数種別は並列呼び出し）
+### ① `list-streams` では `status` を必ず指定し、必要な種別だけ取得する（複数種別は並列呼び出し）
 - `status` なしや余分な引数（`limit` 等）はエラーになります。
 - 「今の配信」だけなら `{"status": "live"}` だけで十分です。複数種別が必要な場合は並列で呼び出してください（サーバー側で同一の 5 分キャッシュが共有されます）。
 
@@ -210,7 +222,7 @@ MCP ツール応答（`result.structuredContent`、および `result.content[0].
 - `fetched_at` を含むすべての日時フィールドはサーバー側で **JST (`+09:00`)** に変換済みです。UTC と誤認してさらに +9 時間しないでください。
 - `"live"` / `"upcoming"` / `"ended"` では `published_at` が省略されているため、各ステータスの本来の時刻フィールド（`actual_start_time` / `scheduled_start_time` / `actual_end_time`）をそのまま参照します。
 
-### ③ `"upcoming"` 末尾の長期フリーチャット枠・先頭の開始超過枠を適切に扱う
+### ③ `list-streams` の `"upcoming"` 末尾の長期フリーチャット枠・先頭の開始超過枠を適切に扱う
 - `"upcoming"` は **24時間前〜30日後** の枠が開始予定時刻の昇順で返ります。
 - 「今日の予定」「これからの配信予定」を聞かれた場合は、`fetched_at` を基準に **今後24時間（または翌朝 05:00 JST）以内** に絞り、末尾の数週間先のフリーチャット枠を除外してください。また、`scheduled_start_time < fetched_at` の枠は「開始予定超過（待機中）」として区別するか除外してください。
 
@@ -223,7 +235,8 @@ MCP ツール応答（`result.structuredContent`、および `result.content[0].
 - ライバー名・ゲーム名・企画名の検索対象は **`channel_name` と `title` のみ** です。タイトルに書かれず概要欄だけに書かれているコラボ相手やハッシュタグは検知できないため、必要に応じてその旨を補足してください。
 
 ### ⑥ サーバーキャッシュは最大5分間（`fetched_at` を基準にする）
-- サーバー内部で全種別共通のスナップショットが **最大5分間** キャッシュされます。
+- ツールごとに独立した全種別共通のスナップショットが **最大5分間** キャッシュされます。
+- 新着動画・配信の定期チェックには **`list-new-streams`** を使ってください。`list-streams` を `status` ごとにポーリングする必要はありません。
 - 回答時は応答の `fetched_at` をそのまま基準時刻として明記し、定期監視の間隔は **5分以上（推奨5〜15分）** に設定してください。
 
 ### ⑦ 海外ライバー・コラボ枠の検索ノウハウ
@@ -242,5 +255,5 @@ AI がユーザーに結果を提示する際は、以下のルールを守る�
    - **配信予定 (`upcoming`)**: 開始予定時刻（`scheduled_start_time`）の昇順タイムテーブル形式、ライバー名、タイトル、`url`
    - **配信後 (`ended`) / 動画 (`video`, `short`)**: ライバー名、タイトル、配信時間（`duration_seconds` を `X時間Y分` や `M分S秒` に変換）、再生回数、`url`
 3. **データの保持範囲・制約に関する補足**:
-   - 「2日前・先週の配信」を聞かれた場合は、「本 MCP では配信終了後・動画公開後 **24時間以内** のデータのみ取得できる」旨を正確に伝える。
+   - 「2日前・先週の配信」を聞かれた場合は、「`list-streams` では配信終了後・動画公開後 **24時間以内** のデータのみ取得できる」旨を正確に伝える。
    - コラボ検索等でヒットしない場合、「概要欄（`description`）は取得対象外で、`channel_name` と `title` のみが検索対象である」旨を補足する。

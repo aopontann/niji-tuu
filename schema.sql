@@ -61,7 +61,8 @@ create table streams
     concurrent_viewers   bigint unsigned                    null,
     created_at           datetime default CURRENT_TIMESTAMP not null,
     updated_at           datetime default CURRENT_TIMESTAMP not null on update CURRENT_TIMESTAMP,
-    key idx_streams_channel_id (channel_id)
+    key idx_streams_channel_id (channel_id),
+    key idx_streams_created_at (created_at)
 );
 
 create table vtubers

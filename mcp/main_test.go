@@ -51,7 +51,7 @@ func TestListStreamsSchema(t *testing.T) {
 			Annotations  map[string]bool
 		}
 	}
-	rpc(t, newHandler(nil), `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`, &result)
+	rpc(t, newHandler(nil, nil), `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`, &result)
 	for _, tool := range result.Tools {
 		if tool.Name != "list-streams" {
 			continue
@@ -87,7 +87,7 @@ func TestListStreamsInvalidArguments(t *testing.T) {
 	handler := newHandler(&streamCache{fetch: func(context.Context) ([]stream, error) {
 		calls++
 		return nil, nil
-	}})
+	}}, nil)
 	for _, args := range []string{
 		`{}`, `{"status":"unknown"}`, `{"status":"live","limit":1}`,
 		`{"status":"live","since":"2026-12-27T08:00:00Z","since_minutes":1}`,
@@ -105,7 +105,7 @@ func TestListStreamsInvalidArguments(t *testing.T) {
 }
 
 func TestRejectInvalidUserAgent(t *testing.T) {
-	handler := newHandler(nil)
+	handler := newHandler(nil, nil)
 	req := httptest.NewRequest(http.MethodPost, "/mcp", nil)
 	req.Header.Add("User-Agent", "niji-mcp/1")
 	req.Header.Add("User-Agent", "niji-mcp/2")
@@ -136,7 +136,7 @@ func checkRejected(t *testing.T, handler http.Handler, req *http.Request) {
 }
 
 func TestInitializeWithNijiMCPPrefix(t *testing.T) {
-	handler := newHandler(nil)
+	handler := newHandler(nil, nil)
 	const body = `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}`
 	for _, ua := range []string{"niji-mcp/", "niji-mcp/1.0", "niji-mcp/2.0", "niji-mcp/dev (Linux)"} {
 		req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(body))
@@ -180,7 +180,7 @@ func TestMCPHTTPResponse(t *testing.T) {
 	title := strings.Repeat("a", 5000)
 	server := httptest.NewServer(newHandler(&streamCache{fetch: func(context.Context) ([]stream, error) {
 		return []stream{{Status: "live", Title: title, CreatedAt: time.Now().UTC()}}, nil
-	}}))
+	}}, nil))
 	defer server.Close()
 	client := server.Client()
 	client.Transport.(*http.Transport).DisableCompression = true
@@ -259,7 +259,7 @@ func TestMCPHTTPResponse(t *testing.T) {
 }
 
 func TestMCPSubscriptionStreamsAcknowledgement(t *testing.T) {
-	server := httptest.NewServer(newHandler(&streamCache{}))
+	server := httptest.NewServer(newHandler(&streamCache{}, nil))
 	defer server.Close()
 	const body = `{"jsonrpc":"2.0","id":1,"method":"subscriptions/listen","params":{
  "_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28",
