@@ -69,10 +69,11 @@ func main() {
 		port = "8080"
 	}
 	cache := &streamCache{fetch: streamStore{db}.fetch}
-	log.Fatal(http.ListenAndServe(":"+port, newHandler(cache)))
+	newCache := &streamCache{fetch: newStreamStore{db}.fetch}
+	log.Fatal(http.ListenAndServe(":"+port, newHandler(cache, newCache)))
 }
 
-func newHandler(cache *streamCache) http.Handler {
+func newHandler(cache, newCache *streamCache) http.Handler {
 	server := mcp.NewServer(&mcp.Implementation{Name: "非公式 にじMCP", Version: "0.1.2"}, nil)
 	inSchema, err := jsonschema.For[listInput](nil)
 	if err != nil {
@@ -106,6 +107,27 @@ func newHandler(cache *streamCache) http.Handler {
 			OpenWorldHint:  &openWorld,
 		},
 	}, cache.listStreams)
+
+	newSchema, err := jsonschema.For[newStreamsInput](nil)
+	if err != nil {
+		panic(err)
+	}
+	minutes := newSchema.Properties["since_minutes"]
+	minutes.Minimum = &minMinutes
+	minutes.Maximum = &maxMinutes
+	minutes.Description = "fetched_at の指定分前以降にDBに登録されたものを取得（1〜1440分）"
+	mcp.AddTool(server, &mcp.Tool{
+		Name: "list-new-streams",
+		Description: "にじさんじの新着配信・動画を status 横断で返します。新着の定期チェックにはこのツールを使ってください。" +
+			"DB 登録日時（created_at）が fetched_at の since_minutes 分前以降のものを登録が新しい順に返します。" +
+			"全時刻は JST (+09:00) で、fetched_at 時点（最大5分キャッシュ）のスナップショットです。",
+		InputSchema: newSchema,
+		Annotations: &mcp.ToolAnnotations{
+			ReadOnlyHint:   true,
+			IdempotentHint: true,
+			OpenWorldHint:  &openWorld,
+		},
+	}, newCache.listNewStreams)
 	handler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server {
 		return server
 	}, &mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true})

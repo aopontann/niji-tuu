@@ -91,7 +91,7 @@ func TestListStreamsByStatus(t *testing.T) {
 			{Status: "short", CreatedAt: early, ID: "s3", PublishedAt: &late},
 			{Status: "short", CreatedAt: early, ID: "s2", PublishedAt: &late},
 		}, nil
-	}})
+	}}, nil)
 	var fetchedAt string
 	for _, tc := range []struct {
 		status             string
@@ -157,7 +157,7 @@ func TestListStreamsCreatedAtFilters(t *testing.T) {
 				)
 			}
 			return rows, nil
-		}})
+		}}, nil)
 		first := callStreams(t, handler, "live")
 		time.Sleep(4 * time.Minute)
 		for _, status := range statuses {
@@ -186,7 +186,7 @@ func TestListStreamsCreatedAtFilters(t *testing.T) {
 func TestListStreamsEmpty(t *testing.T) {
 	handler := newHandler(&streamCache{fetch: func(context.Context) ([]stream, error) {
 		return []stream{{Status: "live", CreatedAt: time.Now().UTC()}}, nil
-	}})
+	}}, nil)
 	if out := callStreams(t, handler, "short"); *out.Count != 0 {
 		t.Errorf("want empty array, got %+v", out)
 	}

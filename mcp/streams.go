@@ -7,6 +7,7 @@ import (
 	"errors"
 	"log"
 	"slices"
+	"sort"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -87,6 +88,7 @@ func (v stream) referenceTime() time.Time {
 type snapshot struct {
 	fetchedAt time.Time
 	byStatus  map[string][]stream
+	all       []stream // list-new-streams only, newest registrations first
 }
 
 func newSnapshot(rows []stream, fetchedAt time.Time) snapshot {
@@ -210,4 +212,95 @@ func (s streamStore) fetch(ctx context.Context) ([]stream, error) {
 		streams = append(streams, v)
 	}
 	return streams, rows.Err()
+}
+
+type newStreamsInput struct {
+	SinceMinutes int `json:"since_minutes"`
+}
+
+func newStreamsQuery() string {
+	return `SELECT s.id, s.title, s.status, s.created_at, s.published_at, s.scheduled_start_time,
+       s.actual_start_time, s.actual_end_time, s.duration_seconds, s.view_count,
+       s.concurrent_viewers, s.channel_id, v.name
+FROM streams s LEFT JOIN vtubers v ON v.id = s.channel_id`
+}
+
+type newStreamStore struct{ db *sql.DB }
+
+func (s newStreamStore) fetch(ctx context.Context) ([]stream, error) {
+	rows, err := s.db.QueryContext(ctx, newStreamsQuery())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	streams := []stream{}
+	for rows.Next() {
+		var v stream
+		if err := rows.Scan(&v.ID, &v.Title, &v.Status, &v.CreatedAt, &v.PublishedAt, &v.ScheduledStartTime,
+			&v.ActualStartTime, &v.ActualEndTime, &v.DurationSeconds, &v.ViewCount,
+			&v.ConcurrentViewers, &v.ChannelID, &v.ChannelName); err != nil {
+			return nil, err
+		}
+		streams = append(streams, v)
+	}
+	return streams, rows.Err()
+}
+
+func newRegistrationSnapshot(rows []stream, fetchedAt time.Time) snapshot {
+	// An upcoming stream may have no scheduled time outside the list-streams window.
+	all := make([]stream, len(rows))
+	for i, v := range rows {
+		v.URL = "https://www.youtube.com/watch?v=" + v.ID
+		if v.Status == "short" {
+			v.URL = "https://www.youtube.com/shorts/" + v.ID
+		}
+		v.CreatedAt = v.CreatedAt.In(jst)
+		if v.Status == "video" || v.Status == "short" {
+			v.PublishedAt = inJST(v.PublishedAt)
+		} else {
+			v.PublishedAt = nil
+		}
+		v.ScheduledStartTime = inJST(v.ScheduledStartTime)
+		v.ActualStartTime = inJST(v.ActualStartTime)
+		v.ActualEndTime = inJST(v.ActualEndTime)
+		all[i] = v
+	}
+	slices.SortFunc(all, func(a, b stream) int {
+		if order := b.CreatedAt.Compare(a.CreatedAt); order != 0 {
+			return order
+		}
+		return cmp.Compare(a.ID, b.ID)
+	})
+	return snapshot{fetchedAt: fetchedAt.In(jst), all: all}
+}
+
+func (c *streamCache) listNewStreams(ctx context.Context, _ *mcp.CallToolRequest, input newStreamsInput) (*mcp.CallToolResult, listOutput, error) {
+	if input.SinceMinutes < 1 || input.SinceMinutes > maxSinceMinutes {
+		return nil, listOutput{}, errors.New("since_minutes は 1〜1440 の整数で指定してください")
+	}
+	result, err, _ := c.group.Do("list-new-streams", func() (any, error) {
+		if time.Now().Before(c.expiresAt) {
+			return c.snapshot, nil
+		}
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		fetchedAt := time.Now()
+		streams, err := c.fetch(ctx)
+		if err != nil {
+			log.Printf("list-new-streams: %v", err)
+			return nil, errors.New("配信・動画の取得に失敗しました")
+		}
+		c.snapshot = newRegistrationSnapshot(streams, fetchedAt)
+		c.expiresAt = time.Now().Add(5 * time.Minute)
+		return c.snapshot, nil
+	})
+	if err != nil {
+		return nil, listOutput{}, err
+	}
+	snap := result.(snapshot)
+	cutoff := snap.fetchedAt.Add(-time.Duration(input.SinceMinutes) * time.Minute).Truncate(time.Second)
+	count := sort.Search(len(snap.all), func(i int) bool {
+		return snap.all[i].CreatedAt.Before(cutoff)
+	})
+	return nil, listOutput{FetchedAt: snap.fetchedAt, Count: count, Streams: snap.all[:count]}, nil
 }
